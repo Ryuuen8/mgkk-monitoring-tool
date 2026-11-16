@@ -38,6 +38,31 @@ const userManager = authority
     })
   : null;
 
+let initialUser: Promise<User | null> | null = null;
+
+function loadInitialUser(manager: UserManager): Promise<User | null> {
+  if (initialUser) return initialUser;
+  const returned = new URLSearchParams(window.location.search).has("code");
+  initialUser = (returned
+    ? manager.signinRedirectCallback()
+    : manager.getUser()
+  ).then(
+    (loaded) => {
+      if (returned) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+      return loaded;
+    },
+    (reason: unknown) => {
+      if (returned) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+      throw reason;
+    },
+  );
+  return initialUser;
+}
+
 function messageFor(error: unknown): string {
   return error instanceof Error ? error.message : "Sign-in failed.";
 }
@@ -90,15 +115,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     void (async () => {
       try {
-        const returned = new URLSearchParams(window.location.search).has(
-          "code",
-        );
-        const loaded = returned
-          ? await manager.signinRedirectCallback()
-          : await manager.getUser();
-        if (returned) {
-          window.history.replaceState({}, document.title, window.location.pathname);
-        }
+        const loaded = await loadInitialUser(manager);
         if (!cancelled) applyUser(loaded);
       } catch (reason: unknown) {
         if (!cancelled) {
