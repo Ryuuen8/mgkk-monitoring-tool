@@ -5,6 +5,7 @@ __pycache__/
 .ruff_cache/
 .mypy_cache/
 .env
+.env.local
 .env.lab
 .lab/
 frontend/node_modules/
