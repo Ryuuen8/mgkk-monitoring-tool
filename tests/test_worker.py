@@ -1,31 +1,34 @@
 """Unit tests for the DB-driven ping poller (uses the test database)."""
 
+import asyncio
 import math
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
+from app.collectors.base import CollectionResult
 from app.models import (
+    CollectorType,
     CredentialProfile,
     CredentialType,
     Device,
+    DeviceCheckType,
     DeviceNeighbor,
     DeviceSnapshot,
     NetworkInterface,
     Site,
 )
 from app.services.credentials import encrypt_secret
+from app.telemetry import telemetry
 from app.worker import (
     DEVICE_LATENCY_MS,
     DEVICE_UP,
-    INTERFACE_CRC_ERRORS,
-    INTERFACE_IN_BYTES,
-    INTERFACE_IN_UTILIZATION_PERCENT,
     PACKET_LOSS_PERCENT,
     PING_LATENCY,
     PING_PACKET_LOSS,
     PingResult,
-    _aggregate_host_resources,
-    _counter_delta,
+    _publish_device_telemetry,
+    _publish_thresholds,
     configured_check,
     icmp_ping,
     list_poll_targets,
@@ -47,7 +50,7 @@ async def test_icmp_ping_converts_rtt_and_loss(monkeypatch):
     observed: dict[str, object] = {}
 
     async def fake_async_ping(
-        address: str, *, count: int, timeout: int
+        address: str, *, count: int, timeout: float
     ) -> object:
         observed.update(address=address, count=count, timeout=timeout)
         return type(
@@ -57,76 +60,16 @@ async def test_icmp_ping_converts_rtt_and_loss(monkeypatch):
         )()
 
     monkeypatch.setattr(icmplib, "async_ping", fake_async_ping)
-    result = await icmp_ping("192.0.2.10")
+    result = await icmp_ping("192.0.2.10", count=7, timeout=1.5)
 
-    assert observed == {"address": "192.0.2.10", "count": 3, "timeout": 2}
+    assert observed == {"address": "192.0.2.10", "count": 7, "timeout": 1.5}
     assert result.is_alive is True
     assert result.avg_rtt == pytest.approx(0.0125)
     assert result.packet_loss == pytest.approx(0.25)
 
 
 
-def test_aggregate_host_resources_uses_average_cpu_and_ram_storage():
-    cpu, total_memory, used_memory = _aggregate_host_resources(
-        processor_loads={1: 20, 2: 80},
-        storage_types={1: 2, 2: 4, 3: 2},
-        storage_allocation_units={1: 1024, 2: 1024, 3: 4096},
-        storage_sizes={1: 1000, 2: 2048, 3: 10},
-        storage_used={1: 400, 2: 1900, 3: 5},
-    )
-
-    assert cpu == 50
-    assert total_memory == 1_064_960
-    assert used_memory == 430_080
-
-
-def test_aggregate_host_resources_reports_missing_tables_as_unavailable():
-    assert _aggregate_host_resources({}, {}, {}, {}, {}) == (None, None, None)
-
-
-async def test_poll_host_resources_reads_standard_mib_tables(monkeypatch):
-    from app import worker
-
-    tables = {
-        "1.3.6.1.2.1.25.3.3.1.2": {1: 20, 2: 80},
-        "1.3.6.1.2.1.25.2.3.1.2": {1: 2},
-        "1.3.6.1.2.1.25.2.3.1.4": {1: 1024},
-        "1.3.6.1.2.1.25.2.3.1.5": {1: 1000},
-        "1.3.6.1.2.1.25.2.3.1.6": {1: 400},
-    }
-    walked_oids = []
-
-    async def fake_snmp_walk(engine, auth, target, oid):
-        walked_oids.append(oid)
-        return tables[oid]
-
-    monkeypatch.setattr(worker, "_snmp_walk", fake_snmp_walk)
-
-    metrics = await worker._poll_host_resources(None, None, None, "generic")
-
-    assert metrics == (50, 1_024_000, 409_600)
-    assert len(walked_oids) == 5
-
-
-@pytest.mark.parametrize(
-    ("current", "previous", "bits", "expected"),
-    [
-        (15, 10, 64, 5),
-        (3, 10, 64, 3),
-        (10, None, 64, 0),
-        (3, (1 << 64) - 2, 64, 5),
-        (2, (1 << 32) - 1, 32, 3),
-    ],
-)
-def test_counter_delta_handles_increments_resets_and_baselines(
-    current, previous, bits, expected
-):
-    assert _counter_delta(current, previous, bits=bits) == expected
-
-
-async def test_interface_telemetry_persists_snapshots_and_exports_counter_delta(
-    session,
-):
+async def test_interface_telemetry_stores_absolute_counters_and_speed(session):
     site = await make_site(session, "IT")
     device = Device(
         site_id=site.id,
@@ -136,11 +79,7 @@ async def test_interface_telemetry_persists_snapshots_and_exports_counter_delta(
     )
     session.add(device)
     await session.flush()
-    labels = (device.name, "ether1", site.code)
-    counter = INTERFACE_IN_BYTES.labels(*labels)
-    initial_total = counter._value.get()
-    crc_counter = INTERFACE_CRC_ERRORS.labels(*labels)
-    initial_crc_total = crc_counter._value.get()
+    key = (device.name, "ether1", site.code)
 
     await save_interface_telemetry(
         session,
@@ -148,10 +87,10 @@ async def test_interface_telemetry_persists_snapshots_and_exports_counter_delta(
         {
             1: {
                 "name": "ether1",
-                "alias": "uplink",
+                "description": "uplink",
                 "admin": 1,
                 "oper": 1,
-                "speed": 0,
+                "speed_bps": 1_000_000_000,
                 "in_octets": 100,
                 "out_octets": 200,
                 "in_errors": 2,
@@ -169,10 +108,9 @@ async def test_interface_telemetry_persists_snapshots_and_exports_counter_delta(
         )
     )
     assert row is not None
-    row.link_speed_override_mbps = 1000
-    row.last_polled_at = datetime.now(UTC).replace(microsecond=0) - timedelta(
-        seconds=60
-    )
+    assert row.description == "uplink"
+    assert row.speed_bps == 1_000_000_000
+    row.speed_override_bps = 100_000_000
     await session.commit()
     await save_interface_telemetry(
         session,
@@ -180,10 +118,10 @@ async def test_interface_telemetry_persists_snapshots_and_exports_counter_delta(
         {
             1: {
                 "name": "ether1",
-                "alias": "uplink",
+                "description": "uplink",
                 "admin": 1,
                 "oper": 1,
-                "speed": 0,
+                "speed_bps": 1_000_000_000,
                 "in_octets": 1_000_100,
                 "out_octets": 240,
                 "in_errors": 3,
@@ -202,15 +140,53 @@ async def test_interface_telemetry_persists_snapshots_and_exports_counter_delta(
         )
     )
     assert row is not None
-    assert row.alias == "uplink"
-    assert row.link_speed_mbps is None
-    assert row.link_speed_override_mbps == 1000
+    assert row.speed_bps == 1_000_000_000
+    assert row.speed_override_bps == 100_000_000
     assert int(row.last_in_octets) == 1_000_100
-    assert counter._value.get() - initial_total == 1_000_000
-    assert crc_counter._value.get() - initial_crc_total == 3
-    assert INTERFACE_IN_UTILIZATION_PERCENT.labels(*labels)._value.get() == pytest.approx(
-        0.013333, rel=0.02
+
+    counters, gauges, _ = telemetry.snapshot()
+    assert counters["interface_in_octets_total"][key] == 1_000_100
+    assert counters["interface_in_crc_errors_total"][key] == 4
+    assert gauges["interface_speed_bps"][key] == 100_000_000
+
+
+async def test_interface_telemetry_removes_stale_series(session):
+    site = await make_site(session, "ST")
+    device = await make_device(session, site, "telemetry-stale-test")
+    key = (device.name, "ether1", site.code)
+
+    await save_interface_telemetry(
+        session,
+        device,
+        {
+            1: {
+                "name": "ether1",
+                "description": None,
+                "admin": 1,
+                "oper": 1,
+                "speed_bps": 1000,
+                "in_octets": 10,
+                "out_octets": 20,
+                "in_errors": 0,
+                "out_errors": 0,
+                "in_discards": 0,
+                "out_discards": 0,
+                "crc_errors": 0,
+            }
+        },
     )
+    counters, _, _ = telemetry.snapshot()
+    assert counters["interface_in_octets_total"][key] == 10
+
+    await save_interface_telemetry(session, device, {})
+
+    counters, gauges, _ = telemetry.snapshot()
+    assert key not in counters.get("interface_in_octets_total", {})
+    assert key not in gauges.get("interface_oper_status", {})
+    rows = await session.scalars(
+        select(NetworkInterface).where(NetworkInterface.device_id == device.id)
+    )
+    assert list(rows) == []
 
 
 async def test_routeros_operational_snapshots_are_upserted(session):
@@ -314,20 +290,22 @@ async def make_device(session, site: Site, name: str, **overrides) -> Device:
     return device
 
 
-async def test_poll_due_devices_updates_status_and_metrics(session):
+async def test_poll_due_devices_updates_status_and_metrics(session, session_factory):
     site = await make_site(session)
     device = await make_device(session, site, "worker-rtr1")
     second = await make_device(session, site, "worker-rtr2", mgmt_ip="10.30.0.2")
 
-    calls: list[str] = []
+    calls: list[tuple[str, int, float]] = []
 
-    async def fake_ping(address: str) -> PingResult:
-        calls.append(address)
+    async def fake_ping(
+        address: str, count: int, timeout: float
+    ) -> PingResult:
+        calls.append((address, count, timeout))
         return PingResult(is_alive=True, avg_rtt=0.012, packet_loss=0.25)
 
     last_polled: dict[int, float] = {}
     polled = await poll_due_devices(
-        session,
+        session_factory,
         fake_ping,
         last_polled=last_polled,
         now_monotonic=100.0,
@@ -335,8 +313,12 @@ async def test_poll_due_devices_updates_status_and_metrics(session):
     )
 
     assert polled == [device.id, second.id]
-    assert calls == ["10.30.0.1", "10.30.0.2"]
+    assert sorted(calls) == [
+        ("10.30.0.1", 5, 2.0),
+        ("10.30.0.2", 5, 2.0),
+    ]
     assert last_polled[device.id] == 100.0
+    await session.refresh(device)
     assert device.last_seen_at == NOW
 
     labels = ("worker-rtr1", site.code, str(device.public_id))
@@ -349,11 +331,13 @@ async def test_poll_due_devices_updates_status_and_metrics(session):
     assert PING_PACKET_LOSS.labels(*labels)._value.get() == pytest.approx(0.25)
 
 
-async def test_poll_due_devices_respects_each_interval(session):
+async def test_poll_due_devices_respects_each_interval(session, session_factory):
     site = await make_site(session, "I")
     device = await make_device(session, site, "worker-interval", poll_interval_seconds=60)
 
-    async def fake_ping(address: str) -> PingResult:
+    async def fake_ping(
+        address: str, count: int, timeout: float
+    ) -> PingResult:
         return PingResult(is_alive=True, avg_rtt=0.001, packet_loss=0.0)
 
     last_polled = {device.id: 100.0}
@@ -361,7 +345,7 @@ async def test_poll_due_devices_respects_each_interval(session):
     # 30 seconds later: not due yet.
     assert (
         await poll_due_devices(
-            session,
+            session_factory,
             fake_ping,
             last_polled=last_polled,
             now_monotonic=130.0,
@@ -371,22 +355,97 @@ async def test_poll_due_devices_respects_each_interval(session):
 
     # 60 seconds later: due again.
     assert await poll_due_devices(
-        session, fake_ping, last_polled=last_polled, now_monotonic=160.0
+        session_factory, fake_ping, last_polled=last_polled, now_monotonic=160.0
     ) == [device.id]
     assert last_polled[device.id] == 160.0
 
 
-async def test_failed_ping_marks_device_down_without_timestamp(session):
+async def test_poll_due_devices_uses_per_device_ping_settings(
+    session, session_factory
+):
+    site = await make_site(session, "P")
+    device = await make_device(
+        session,
+        site,
+        "worker-settings",
+        ping_count=8,
+        ping_timeout_seconds=1.25,
+    )
+
+    seen: list[tuple[str, int, float]] = []
+
+    async def fake_ping(
+        address: str, count: int, timeout: float
+    ) -> PingResult:
+        seen.append((address, count, timeout))
+        return PingResult(is_alive=True, avg_rtt=0.01, packet_loss=0.0)
+
+    assert await poll_due_devices(
+        session_factory, fake_ping, now_monotonic=1.0
+    ) == [device.id]
+    assert seen == [("10.30.0.1", 8, 1.25)]
+
+
+async def test_dead_device_does_not_delay_other_devices(
+    session, session_factory
+):
+    site = await make_site(session, "C")
+    slow = await make_device(
+        session, site, "worker-slow", mgmt_ip="10.30.0.10"
+    )
+    fast = await make_device(
+        session, site, "worker-fast", mgmt_ip="10.30.0.11"
+    )
+
+    slow_started = asyncio.Event()
+    release_slow = asyncio.Event()
+
+    async def fake_ping(
+        address: str, count: int, timeout: float
+    ) -> PingResult:
+        if address == "10.30.0.10":
+            slow_started.set()
+            await release_slow.wait()
+            return PingResult(
+                is_alive=False, avg_rtt=float("nan"), packet_loss=1.0
+            )
+        return PingResult(is_alive=True, avg_rtt=0.005, packet_loss=0.0)
+
+    cycle = asyncio.create_task(
+        poll_due_devices(session_factory, fake_ping, now_monotonic=1.0)
+    )
+    try:
+        await asyncio.wait_for(slow_started.wait(), timeout=5)
+
+        # The fast device must be published while the slow one is blocked.
+        labels = ("worker-fast", site.code, str(fast.public_id))
+        for _ in range(200):
+            if DEVICE_UP.labels(*labels)._value.get() == 1.0:
+                break
+            await asyncio.sleep(0.01)
+        assert DEVICE_UP.labels(*labels)._value.get() == 1.0
+        assert not cycle.done()
+    finally:
+        release_slow.set()
+
+    assert await asyncio.wait_for(cycle, timeout=5) == [slow.id, fast.id]
+
+
+async def test_failed_ping_marks_device_down_without_timestamp(
+    session, session_factory
+):
     site = await make_site(session, "D")
     device = await make_device(session, site, "worker-down")
 
-    async def fake_ping(address: str) -> PingResult:
+    async def fake_ping(
+        address: str, count: int, timeout: float
+    ) -> PingResult:
         return PingResult(
             is_alive=False, avg_rtt=float("nan"), packet_loss=1.0
         )
 
     assert await poll_due_devices(
-        session, fake_ping, last_polled={}, now_monotonic=10.0
+        session_factory, fake_ping, last_polled={}, now_monotonic=10.0
     ) == [device.id]
 
     labels = ("worker-down", site.code, str(device.public_id))
@@ -394,7 +453,153 @@ async def test_failed_ping_marks_device_down_without_timestamp(session):
     assert PACKET_LOSS_PERCENT.labels(*labels)._value.get() == 100
     assert math.isnan(PING_LATENCY.labels(*labels)._value.get())
     assert PING_PACKET_LOSS.labels(*labels)._value.get() == 1.0
+    await session.refresh(device)
     assert device.last_seen_at is None
+
+
+async def test_poll_due_devices_respects_concurrency_limit(
+    session, session_factory
+):
+    site = await make_site(session, "K")
+    for index in range(3):
+        await make_device(
+            session, site, f"worker-limit-{index}", mgmt_ip=f"10.30.1.{index}"
+        )
+
+    active = 0
+    peak = 0
+
+    async def fake_ping(
+        address: str, count: int, timeout: float
+    ) -> PingResult:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.02)
+        active -= 1
+        return PingResult(is_alive=True, avg_rtt=0.001, packet_loss=0.0)
+
+    await poll_due_devices(
+        session_factory, fake_ping, now_monotonic=1.0, max_concurrency=1
+    )
+
+    assert peak == 1
+
+
+async def test_collect_telemetry_uses_profile_snmp_settings(monkeypatch):
+    from app import worker
+    from app.collectors.base import SystemInfo
+    from app.collectors.generic_snmp import collector as generic_snmp
+    from app.collectors.profile_engine import ProfileResult
+
+    captured: dict[str, object] = {}
+
+    class FakeEngine:
+        def close_dispatcher(self):
+            return None
+
+    async def fake_open(device, *, timeout, retries):
+        captured.update(timeout=timeout, retries=retries)
+        return FakeEngine(), object(), object()
+
+    async def fake_poll(engine, auth, target, profile, *, device_name):
+        captured["profile"] = profile.name
+        return ProfileResult(system=SystemInfo(name="lab"))
+
+    monkeypatch.setattr(generic_snmp, "open_target", fake_open)
+    monkeypatch.setattr(worker, "poll_profile", fake_poll)
+    device = type(
+        "DeviceStub",
+        (),
+        {
+            "name": "worker-snmp-settings",
+            "profile": "generic-snmp",
+            "collector": CollectorType.GENERIC,
+            "check_type": DeviceCheckType.SNMP,
+            "credential_profile": type(
+                "CredentialStub", (), {"credential_type": CredentialType.SNMP_V2C}
+            )(),
+            "ssh_credential_profile": None,
+        },
+    )()
+
+    result = await worker.collect_telemetry(device)
+
+    assert captured == {"timeout": 2.0, "retries": 1, "profile": "generic-snmp"}
+    assert result.system.name == "lab"
+
+
+async def test_profile_declared_collector_runs_only_that_plugin(monkeypatch):
+    from app import worker
+    from app.collectors.base import SystemInfo
+
+    calls: list[str] = []
+
+    class FakeCollector:
+        async def collect(self, device):
+            calls.append(device.name)
+            return CollectionResult(system=SystemInfo(name="plugin"))
+
+    def fake_get_collector(name):
+        assert name == "profile-plugin"
+        return FakeCollector()
+
+    monkeypatch.setattr(
+        worker,
+        "_device_profile",
+        lambda device: SimpleNamespace(collector="profile-plugin"),
+    )
+    monkeypatch.setattr(worker, "get_collector", fake_get_collector)
+    device = SimpleNamespace(
+        name="plugin-device",
+        collector=CollectorType.GENERIC,
+        check_type=DeviceCheckType.PING_ONLY,
+        credential_profile=None,
+    )
+
+    result = await worker.collect_telemetry(device)
+
+    assert calls == ["plugin-device"]
+    assert result.system.name == "plugin"
+
+
+async def test_snmp_telemetry_failure_publishes_snmp_up_zero(session, monkeypatch):
+    from app import worker
+    from app.telemetry import telemetry
+
+    monkeypatch.setenv("CREDENTIAL_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    site = await make_site(session, "SU")
+    profile = CredentialProfile(
+        name="snmp-worker-profile",
+        credential_type=CredentialType.SNMP_V2C,
+        secret_ciphertext=encrypt_secret("public"),
+        port=161,
+    )
+    session.add(profile)
+    await session.flush()
+    await make_device(
+        session,
+        site,
+        "worker-snmp-failure",
+        check_type="snmp",
+        credential_profile_id=profile.id,
+    )
+    device = (await list_poll_targets(session))[0]
+
+    async def fake_snmp_check(address, port, community, *, timeout=2.0):
+        return PingResult(is_alive=True, avg_rtt=0.01, packet_loss=0.0)
+
+    async def fake_collect(device):
+        raise OSError("SNMP walk failed")
+
+    monkeypatch.setattr(worker, "snmp_check", fake_snmp_check)
+    monkeypatch.setattr(worker, "collect_telemetry", fake_collect)
+
+    result = await poll_device(session, device)
+
+    assert result.is_alive is True
+    _, _, device_gauges = telemetry.snapshot()
+    assert device_gauges["snmp_up"][(device.name, site.code)] == 0
 
 
 async def test_pinger_exception_marks_device_down(session):
@@ -402,7 +607,7 @@ async def test_pinger_exception_marks_device_down(session):
     await make_device(session, site, "worker-error")
     device = (await list_poll_targets(session))[0]
 
-    async def boom(address: str) -> PingResult:
+    async def boom(address: str, count: int, timeout: float) -> PingResult:
         raise OSError("network unreachable")
 
     result = await poll_device(session, device, boom)
@@ -472,14 +677,14 @@ async def test_configured_snmp_check_decrypts_profile_secret(
 
     calls = []
 
-    async def fake_snmp(address, port, community):
-        calls.append((address, port, community))
+    async def fake_snmp(address, port, community, *, timeout=2.0):
+        calls.append((address, port, community, timeout))
         return PingResult(is_alive=True, avg_rtt=0.01, packet_loss=0.0)
 
     monkeypatch.setattr(worker, "snmp_check", fake_snmp)
     result = await configured_check(device)
     assert result.is_alive
-    assert calls == [("192.0.2.5", 1161, "private-community")]
+    assert calls == [("192.0.2.5", 1161, "private-community", 2.0)]
 
 
 async def test_configured_restconf_check_uses_cisco_probe(monkeypatch):
@@ -555,3 +760,72 @@ async def test_routeros_api_check_uses_https_and_profile_options(monkeypatch):
         "url": "https://[2001:db8::1]:8443/rest/system/resource",
         "auth": ("monitor", "router-password"),
     }
+
+
+def test_publish_thresholds_exports_profile_defaults():
+    device = type(
+        "DeviceStub",
+        (),
+        {
+            "id": 9001,
+            "name": "threshold-device",
+            "profile": "generic-snmp",
+            "collector": CollectorType.GENERIC,
+            "site": type("SiteStub", (), {"code": "HQ"})(),
+        },
+    )()
+
+    _publish_thresholds(device)
+    _, _, device_gauges = telemetry.snapshot()
+
+    assert device_gauges["device_threshold_latency_ms"][("threshold-device", "HQ")] == 150
+    assert (
+        device_gauges["device_threshold_packet_loss_percent"][
+            ("threshold-device", "HQ")
+        ]
+        == 5
+    )
+    assert (
+        device_gauges["device_threshold_temperature_celsius"][
+            ("threshold-device", "HQ")
+        ]
+        == 70
+    )
+    assert (
+        device_gauges["device_threshold_utilization_ratio"][
+            ("threshold-device", "HQ")
+        ]
+        == 0.8
+    )
+
+
+def test_publish_device_telemetry_exports_and_clears_stack_master():
+    device = type(
+        "DeviceStub",
+        (),
+        {
+            "id": 9002,
+            "name": "stack-device",
+            "site": type("SiteStub", (), {"code": "HQ"})(),
+        },
+    )()
+
+    _publish_device_telemetry(
+        device,
+        CollectionResult(
+            snapshots={
+                "stack_members": [
+                    {"member": 1, "role": "master"},
+                    {"member": 2, "role": "member"},
+                ]
+            }
+        ),
+    )
+    _, _, device_gauges = telemetry.snapshot()
+    assert device_gauges["device_stack_master_id"][("stack-device", "HQ")] == 1
+
+    _publish_device_telemetry(device, CollectionResult())
+    _, _, device_gauges = telemetry.snapshot()
+    assert ("stack-device", "HQ") not in device_gauges.get(
+        "device_stack_master_id", {}
+    )

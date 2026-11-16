@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 from icmplib.exceptions import ICMPLibError
+from netmiko import ConnectHandler
 
 SNMP_HOST = os.getenv("LAB_SNMP_HOST", "snmp-lab")
 ROUTEROS_URL = os.getenv(
@@ -130,6 +131,37 @@ async def verify_cisco(hlapi: Any, auth_passphrase: str, privacy: str) -> None:
     print(f"Cisco enterprise OID walk: {cpu_count} CPU table objects")
 
     await verify_cisco_restconf()
+    await verify_cisco_ssh()
+
+
+def _cisco_ssh_privilege() -> str:
+    username = os.environ["LAB_CISCO_SSH_USER"]
+    password = os.environ["LAB_CISCO_SSH_PASSWORD"]
+    with ConnectHandler(
+        device_type="cisco_xe",
+        host=CISCO_HOST,
+        username=username,
+        password=password,
+        timeout=10,
+        conn_timeout=10,
+    ) as connection:
+        return str(connection.send_command("show privilege", read_timeout=20))
+
+
+async def verify_cisco_ssh() -> None:
+    if not os.getenv("LAB_CISCO_SSH_USER") or not os.getenv(
+        "LAB_CISCO_SSH_PASSWORD"
+    ):
+        print(
+            "Cisco SSH skipped: "
+            "LAB_CISCO_SSH_USER/LAB_CISCO_SSH_PASSWORD is not set"
+        )
+        return
+
+    output = await asyncio.to_thread(_cisco_ssh_privilege)
+    if not output.strip().lower().endswith("privilege level is 1"):
+        raise OSError(f"Cisco SSH account is not privilege 1: {output.strip()}")
+    print("Cisco SSH: read-only privilege-1 login confirmed")
 
 
 async def verify_cisco_restconf() -> None:

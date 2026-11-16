@@ -1,0 +1,19 @@
+{
+  "platform": "cisco-iosxe",
+  "description": "Cisco IOS-XE walk used by the Phase 2 profile tests. Covers the generic baseline plus Cisco CPU, memory, environment, FRU and stack data. Q-BRIDGE and per-VLAN tables are captured separately with --context/--group.",
+  "oids": [
+    { "name": "system", "oid": "1.3.6.1.2.1.1" },
+    { "name": "interfaces", "oid": "1.3.6.1.2.1.2.2" },
+    { "name": "if-xtable", "oid": "1.3.6.1.2.1.31.1.1" },
+    { "name": "etherlike", "oid": "1.3.6.1.2.1.10.7" },
+    { "name": "entity", "oid": "1.3.6.1.2.1.47" },
+    { "name": "entity-sensor", "oid": "1.3.6.1.2.1.99" },
+    { "name": "lldp", "oid": "1.0.8802.1.1.2.1" },
+    { "name": "bridge", "oid": "1.3.6.1.2.1.17.1" },
+    { "name": "cisco-process", "oid": "1.3.6.1.4.1.9.9.109.1.1.1" },
+    { "name": "cisco-memory-pool", "oid": "1.3.6.1.4.1.9.9.48.1.1" },
+    { "name": "cisco-envmon", "oid": "1.3.6.1.4.1.9.9.13.1" },
+    { "name": "cisco-entity-fru", "oid": "1.3.6.1.4.1.9.9.195" },
+    { "name": "cisco-stackwise", "oid": "1.3.6.1.4.1.9.9.500.1.2" }
+  ]
+}

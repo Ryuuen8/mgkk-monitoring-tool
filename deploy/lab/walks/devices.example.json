@@ -1,0 +1,15 @@
+{
+  "description": "Example multi-device capture list. Copy to .lab/walks-devices.json (git-ignored) and replace the documentation addresses with your lab management IPs. Credentials stay in .env.lab.",
+  "devices": [
+    {
+      "name": "cisco-iosxe-c9300",
+      "platform": "cisco-iosxe",
+      "host": "192.0.2.51"
+    },
+    {
+      "name": "cisco-iosxe-csr1000v",
+      "platform": "cisco-iosxe",
+      "host": "192.0.2.52"
+    }
+  ]
+}

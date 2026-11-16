@@ -13,8 +13,10 @@ available for compatibility.
 Use the [Phase 2 telemetry verification guide](./docs/phase-2-verification.md)
 to compare interface rates and utilization with lab Linux SNMP and MikroTik
 CHR counters. The [Phase 3 alerting guide](./docs/phase-3-alerting.md) covers
-Prometheus alert rules, Alertmanager routing and parent inhibition, maintenance
-windows, syslog ingestion, and the authenticated live-events WebSocket.
+Prometheus alert rules and profile thresholds, Alertmanager routing (email and
+Telegram) and parent inhibition, maintenance windows and silences, syslog
+ingestion, the minimal SNMP trap listener, and the authenticated live-events
+WebSocket.
 
 ## Start the infrastructure
 
@@ -46,15 +48,23 @@ additional routing or bridging may be needed for the poller container to reach
 a lab subnet; verify connectivity from inside that container. The API exposes
 `/health` and `/metrics`.
 
-Services are bound to localhost:
+Keycloak runs in the stack with a version-controlled realm and optional AD/LDAP
+federation; see [Keycloak and AD sign-in](./deploy/keycloak/README.md). All API
+routes and the WebSocket require a Keycloak token, and the browser signs in with
+authorization code + PKCE. Only Caddy publishes host ports; see
+[Deployment on a management network](./docs/deployment.md).
 
-- API: <http://localhost:8000/health>
-- Prometheus: <http://localhost:9090>
-- Alertmanager: <http://localhost:9093>
-- Grafana: <http://localhost:3000> (credentials from `.env`)
+Only Caddy publishes ports (80 and 443). Everything else is reachable through
+Caddy or the internal Docker network:
 
-The example credentials are for local development only. Change them before
-using this stack outside a trusted local environment.
+- UI and API: `https://monitor.mgkk.internal` (lab certificate; production uses
+  your internal CA and DNS names)
+- Keycloak: `https://auth.mgkk.internal`
+- Grafana: `https://grafana.mgkk.internal`
+
+The lab override publishes the syslog receiver on `127.0.0.1:5514` for local
+testing. Do not expose the stack outside the lab until you have replaced the lab
+certificate and credentials.
 
 ## Start the frontend
 
@@ -69,7 +79,14 @@ npm run dev
 The Vite development server proxies `/api` requests to the API on port 8000.
 Run `npm run lint`, `npm test`, and `npm run build` from `frontend` to check
 the frontend. With the API running, regenerate its TypeScript types with
-`npm run generate:api`.
+`npm run generate:api`. The optional browser test adds a lab device and checks
+its graphs; install Chromium with `npx playwright install chromium` once, then
+set `E2E_BASE_URL` and `E2E_DEVICE_IP` and run `npm run test:e2e`. It is
+skipped when those variables are unset.
+
+Grafana ships **Router Health** and **Switch Health** dashboards in
+`deploy/grafana/dashboards/` next to the vendor-specific ones; the device page
+summary tiles mirror their panels.
 
 ## Backend development with uv
 
@@ -206,6 +223,40 @@ IDs.
 | `GET` | `/api/v1/devices/{uuid}/interfaces/metrics` | Batched interface traffic, errors, discards, and utilization |
 | `GET` | `/api/v1/devices/{uuid}/interfaces/{interface_id}/metrics` | One interface's traffic, errors, discards, and utilization |
 
+### Audit log
+
+Every inventory, credential-profile, alert, maintenance, and silence change made
+through the API writes an append-only row to `audit_log` with the actor's
+Keycloak subject, username, and role. Admin-only:
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/v1/audit-log` | Filter by `actor`, `action`, `target_type`, `since`, or `until`; paginated with `limit`/`offset` |
+
+Details are filtered by key name before storage, so secret, password, token,
+community, credential, and key values never reach the audit table. Inventory
+CRUD helpers commit before the audit row is written, so a failed audit insert
+cannot roll back a change that already succeeded.
+
+### Profile files
+
+`profiles/` is mounted into the API and worker. Admins can edit it in the
+Profiles tab; every save is validated as a full set before writing and rejected
+without changing the file. Secret-like keys are rejected. The API reloads at
+once and the worker reloads on its next tick.
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/v1/profiles/files` | List profile file names, sizes, and modification times |
+| `GET` | `/api/v1/profiles/files/{filename}` | Read one profile file |
+| `PUT` | `/api/v1/profiles/files/{filename}` | Validate and write a profile file (body: `{"content": "..."}`) |
+| `DELETE` | `/api/v1/profiles/files/{filename}` | Delete a profile file if the remaining set stays valid |
+
+The `generic-snmp` baseline cannot be deleted. A profile can set `collector` to
+any registered collector name (default `snmp`); a non-SNMP plugin then runs
+only for devices using that profile. See
+[Secrets and key rotation](./docs/secrets.md) for Fernet key rotation.
+
 The v1 device contract uses `ip_address`, optional unique `mac_address`,
 `collector` (`generic_snmp`, `mikrotik`, or `cisco`), optional `os_family`
 (`routeros`, `ios`, `iosxe`, `nxos`, or `linux`), and UUID parent/device IDs.
@@ -272,16 +323,19 @@ uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_
 ```
 
 Keep the key backed up and private: the poller and API both need the same key
-to use saved credentials, and changing it makes existing profile secrets
-unreadable. RouterOS API profiles verify TLS certificates by default. For a
-lab router using a self-signed certificate, you can explicitly disable
-verification in the profile; prefer a trusted certificate outside a lab.
+to use saved credentials. To change it, follow the rotation procedure in
+[Secrets and key rotation](./docs/secrets.md); the API can decrypt with the old
+key during the rotation window. RouterOS API profiles verify TLS certificates
+by default. For a lab router using a self-signed certificate, you can explicitly
+disable verification in the profile; prefer a trusted certificate outside a
+lab.
 RouterOS v6 requires the binary API-SSL service (8729) for automatic fallback;
 the unencrypted API service (8728) can be selected explicitly in the profile.
 RouterOS v7.1+ can use the HTTPS REST service.
-Credential profile API responses never contain the secret. The app does not
-currently provide user authentication, so keep the API restricted to trusted
-networks.
+Credential profile API responses never contain the secret. Admins manage
+profiles and users; operators acknowledge and silence alerts and edit devices;
+viewers are read-only. Device-side settings are in
+[Cisco device hardening](./docs/cisco-hardening.md).
 
 The Compose file does not create MikroTik CHR instances or a routed lab
 network. Configure SNMP and/or the RouterOS API service on each router, create
@@ -291,27 +345,38 @@ router's management IP and selected service port.
 ## Alerting, syslog, and live updates
 
 Prometheus evaluates the rules in `deploy/prometheus/alerts.yml` and forwards
-alerts to Alertmanager, which routes critical alerts to email and Slack and
-posts every event to `POST /api/v1/alerts/webhook`. Alert history,
-acknowledgements, maintenance windows, Alertmanager silences, and critical
-syslog messages are exposed under `/api/v1` and shown in the **Alerts** tab.
-Parent-down alerts suppress downstream devices through the low-cardinality
-`device_parent_info` metric and `parent_device_id` inhibition.
+alerts to Alertmanager, which routes every alert to email and critical alerts
+to Telegram, and posts every event to `POST /api/v1/alerts/webhook`. Alert
+history, acknowledgements, maintenance windows, Alertmanager silences, and
+important syslog messages are exposed under `/api/v1` and shown in the
+**Alerts** tab. Parent-down alerts suppress downstream devices through the
+low-cardinality `device_parent_info` metric and `parent_device_id` inhibition.
 
-The syslog receiver listens on UDP and TCP 5514. The worker, webhook, and syslog
-receiver publish state changes to Redis; the authenticated
-`/api/v1/ws/events` WebSocket streams them to the React UI for live status
-badges and alert/syslog refreshes. Configure the behavior in `.env`:
+The syslog receiver listens on UDP and TCP 5514; classified link, stack, fan,
+and power events are also posted to Alertmanager. The optional lab override adds
+a minimal SNMP v2c trap listener on UDP 162 for interface, stack, and power
+traps. The worker, webhook, syslog receiver, and trap listener publish state
+changes to Redis; the authenticated `/api/v1/ws/events` WebSocket streams them
+to the React UI for live status badges and alert/syslog refreshes. Configure the
+behavior in `.env`:
 
 | Variable | Purpose |
 |---|---|
-| `ALERTMANAGER_URL` | Alertmanager base URL used for silence management |
-| `WS_AUTH_TOKEN` | Required WebSocket token; leave unset only on a trusted local network |
+| `ALERTMANAGER_URL` | Alertmanager base URL used for silence management and pushed syslog/trap alerts |
+| `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_JWKS_URL` | Keycloak realm issuer, API audience, and internal JWKS URL used to validate every API and WebSocket token |
+| `ALERT_WEBHOOK_TOKEN` | Shared bearer token Alertmanager presents to the alert webhook |
 | `SMTP_SMARTHOST`, `SMTP_USERNAME`, `SMTP_PASSWORD` | Alert email relay |
 | `ALERT_EMAIL_FROM`, `ALERT_EMAIL_TO` | Alert email sender and recipients |
-| `SLACK_WEBHOOK_URL`, `SLACK_CHANNEL` | Optional Slack notifications |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Telegram bot and chat for critical alerts |
 | `ALERT_WEBHOOK_URL` | Alertmanager webhook target (defaults to the API container) |
 | `SYSLOG_PORT`, `SYSLOG_MIN_SEVERITY` | Syslog listen port and retention threshold |
+| `ENCRYPTION_KEY`, `ENCRYPTION_KEY_OLD` | Fernet key for credential secrets, plus the previous key during rotation |
+| `PROFILES_DIR` | Profile directory (defaults to `profiles/` on the host, `/app/profiles` in containers) |
+| `MONITOR_HOST`, `AUTH_HOST`, `GRAFANA_HOST`, `TLS_CERT_FILE`, `TLS_KEY_FILE` | Caddy hostnames and internal certificate paths |
 
 See the [Phase 3 alerting guide](./docs/phase-3-alerting.md) for rule details,
-inhibition mechanics, API examples, and MikroTik/Cisco syslog configuration.
+profile thresholds, inhibition mechanics, API examples, and MikroTik/Cisco
+syslog and trap configuration, plus
+[Deployment on a management network](./docs/deployment.md),
+[Cisco device hardening](./docs/cisco-hardening.md), and
+[Secrets and key rotation](./docs/secrets.md).
