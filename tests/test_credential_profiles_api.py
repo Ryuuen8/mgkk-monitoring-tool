@@ -197,7 +197,7 @@ async def test_snmp_v3_profile_requires_privacy_secret_for_aes128(
     assert response.status_code == 422
 
 
-async def test_profile_update_can_disable_snmp_v3_privacy(
+async def test_profile_update_cannot_disable_snmp_v3_privacy(
     client: AsyncClient, monkeypatch
 ):
     monkeypatch.setenv("CREDENTIAL_ENCRYPTION_KEY", Fernet.generate_key().decode())
@@ -222,6 +222,29 @@ async def test_profile_update_can_disable_snmp_v3_privacy(
             "privacy_secret": None,
         },
     )
-    assert updated.status_code == 200
-    assert updated.json()["privacy_protocol"] == "none"
-    assert updated.json()["privacy_secret_configured"] is False
+    assert updated.status_code == 422
+    assert "authPriv" in updated.json()["detail"]
+
+
+async def test_ssh_profile_uses_port_22_and_hides_secret(
+    client: AsyncClient, monkeypatch
+):
+    monkeypatch.setenv("CREDENTIAL_ENCRYPTION_KEY", Fernet.generate_key().decode())
+
+    response = await client.post(
+        "/api/credential-profiles",
+        json={
+            "name": "Read-only SSH",
+            "credential_type": "ssh",
+            "username": "monitor",
+            "secret": "read-only-password",
+        },
+    )
+
+    assert response.status_code == 201
+    data = response.json()
+    assert data["credential_type"] == "ssh"
+    assert data["port"] == 22
+    assert data["secret_configured"] is True
+    assert "secret" not in data
+    assert "secret_ciphertext" not in data

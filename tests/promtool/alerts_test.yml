@@ -1,0 +1,307 @@
+rule_files:
+  - ../../deploy/prometheus/alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: reachability
+    interval: 1m
+    input_series:
+      - series: 'device_up{device="r1",site="HQ",device_id="id-1"}'
+        values: "0x6"
+      - series: 'device_parent_info{device="r1",site="HQ",device_id="id-1"}'
+        values: "1x6"
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: DeviceDown
+        exp_alerts:
+          - exp_labels:
+              device: r1
+              site: HQ
+              device_id: id-1
+              severity: critical
+            exp_annotations:
+              summary: r1 is unreachable
+              description: The configured device check has failed for more than 1 minute.
+
+  - name: thresholds
+    interval: 1m
+    input_series:
+      - series: 'device_latency_ms{device="r1",site="HQ"}'
+        values: "200x7"
+      - series: 'packet_loss_percent{device="r1",site="HQ"}'
+        values: "10x7"
+      - series: 'device_threshold_latency_ms{device="r1",site="HQ"}'
+        values: "150x7"
+      - series: 'device_threshold_packet_loss_percent{device="r1",site="HQ"}'
+        values: "5x7"
+      - series: 'device_parent_info{device="r1",site="HQ",device_id="id-1"}'
+        values: "1x7"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: HighLatency
+        exp_alerts:
+          - exp_labels:
+              device: r1
+              site: HQ
+              device_id: id-1
+              severity: warning
+            exp_annotations:
+              summary: r1 has high latency
+              description: Average check round-trip time is above the profile threshold for 5 minutes.
+      - eval_time: 6m
+        alertname: HighPacketLoss
+        exp_alerts:
+          - exp_labels:
+              device: r1
+              site: HQ
+              device_id: id-1
+              severity: warning
+            exp_annotations:
+              summary: r1 is losing packets
+              description: Packet loss is above the profile threshold for 5 minutes.
+
+  - name: threshold overrides suppress alerts
+    interval: 1m
+    input_series:
+      - series: 'device_temperature_celsius{device="r1",site="HQ"}'
+        values: "80x9"
+      - series: 'device_threshold_temperature_celsius{device="r1",site="HQ"}'
+        values: "90x9"
+      - series: 'device_cpu_usage_percent{device="r1",site="HQ"}'
+        values: "80x13"
+      - series: 'device_threshold_cpu_percent{device="r1",site="HQ"}'
+        values: "85x13"
+      - series: 'device_parent_info{device="r1",site="HQ",device_id="id-1"}'
+        values: "1x13"
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: HighTemperature
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: HighCpu
+        exp_alerts: []
+
+  - name: interfaces and errors
+    interval: 1m
+    input_series:
+      - series: 'interface_admin_status{device="r1",interface="Gi0/1",site="HQ"}'
+        values: "1x12"
+      - series: 'interface_oper_status{device="r1",interface="Gi0/1",site="HQ"}'
+        values: "2x12"
+      - series: 'interface_in_errors_total{device="r1",interface="Gi0/1",site="HQ"}'
+        values: "0 0 10+10x10"
+      - series: 'interface_out_errors_total{device="r1",interface="Gi0/1",site="HQ"}'
+        values: "0 0 10+10x10"
+      - series: 'interface_in_crc_errors_total{device="r1",interface="Gi0/1",site="HQ"}'
+        values: "0 0 10+10x10"
+      - series: 'device_parent_info{device="r1",site="HQ",device_id="id-1"}'
+        values: "1x12"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: InterfaceDown
+        exp_alerts:
+          - exp_labels:
+              device: r1
+              interface: Gi0/1
+              site: HQ
+              device_id: id-1
+              severity: warning
+            exp_annotations:
+              summary: r1 Gi0/1 is down
+              description: The interface is administratively up but operationally down.
+      - eval_time: 8m
+        alertname: RisingInterfaceErrors
+        exp_alerts:
+          - exp_labels:
+              device: r1
+              interface: Gi0/1
+              site: HQ
+              device_id: id-1
+              severity: warning
+            exp_annotations:
+              summary: r1 Gi0/1 is accumulating errors
+              description: Interface input/output errors increased during the last 5 minutes.
+      - eval_time: 8m
+        alertname: CRCFcsErrors
+        exp_alerts:
+          - exp_labels:
+              device: r1
+              interface: Gi0/1
+              site: HQ
+              device_id: id-1
+              severity: warning
+            exp_annotations:
+              summary: r1 Gi0/1 has CRC/FCS errors
+              description: Ethernet CRC/FCS errors increased during the last 5 minutes.
+
+  - name: bandwidth
+    interval: 1m
+    input_series:
+      - series: 'interface_in_utilization_ratio{device="r1",interface="Gi0/1",site="HQ"}'
+        values: "0.9x26"
+      - series: 'interface_out_utilization_ratio{device="r1",interface="Gi0/1",site="HQ"}'
+        values: "0.9x26"
+      - series: 'device_threshold_utilization_ratio{device="r1",site="HQ"}'
+        values: "0.8x26"
+      - series: 'interface_in_bits_per_second{device="r1",interface="Gi0/1",site="HQ"}'
+        values: "10000000x6 0x20"
+      - series: 'interface_out_bits_per_second{device="r1",interface="Gi0/1",site="HQ"}'
+        values: "0x26"
+      - series: 'device_threshold_traffic_drop_ratio{device="r1",site="HQ"}'
+        values: "0.05x26"
+      - series: 'device_parent_info{device="r1",site="HQ",device_id="id-1"}'
+        values: "1x26"
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: HighUtilization
+        exp_alerts:
+          - exp_labels:
+              device: r1
+              interface: Gi0/1
+              site: HQ
+              device_id: id-1
+              severity: warning
+            exp_annotations:
+              summary: r1 Gi0/1 is saturated
+              description: Interface utilization is above the profile threshold for 10 minutes.
+      - eval_time: 25m
+        alertname: TrafficDrop
+        exp_alerts:
+          - exp_labels:
+              device: r1
+              interface: Gi0/1
+              site: HQ
+              device_id: id-1
+              severity: warning
+            exp_annotations:
+              summary: r1 Gi0/1 traffic collapsed
+              description: A previously busy uplink is carrying only a small fraction of its recent traffic.
+
+  - name: health
+    interval: 1m
+    input_series:
+      - series: 'device_cpu_usage_percent{device="r1",site="HQ"}'
+        values: "90x12"
+      - series: 'device_threshold_cpu_percent{device="r1",site="HQ"}'
+        values: "85x12"
+      - series: 'device_memory_used_bytes{device="r1",site="HQ"}'
+        values: "95x12"
+      - series: 'device_memory_total_bytes{device="r1",site="HQ"}'
+        values: "100x12"
+      - series: 'device_threshold_memory_percent{device="r1",site="HQ"}'
+        values: "90x12"
+      - series: 'device_temperature_celsius{device="r1",site="HQ"}'
+        values: "80x12"
+      - series: 'device_threshold_temperature_celsius{device="r1",site="HQ"}'
+        values: "70x12"
+      - series: 'device_fan_status{device="r1",site="HQ"}'
+        values: "0x12"
+      - series: 'device_power_supply_status{device="r1",site="HQ"}'
+        values: "0x12"
+      - series: 'device_power_supplies_failed{device="r1",site="HQ"}'
+        values: "1x12"
+      - series: 'device_power_supplies_total{device="r1",site="HQ"}'
+        values: "2x12"
+      - series: 'device_parent_info{device="r1",site="HQ",device_id="id-1"}'
+        values: "1x12"
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: HighCpu
+        exp_alerts:
+          - exp_labels:
+              device: r1
+              site: HQ
+              device_id: id-1
+              severity: warning
+            exp_annotations:
+              summary: r1 CPU is high
+              description: CPU utilization is above the profile threshold for 10 minutes.
+      - eval_time: 11m
+        alertname: HighMemory
+        exp_alerts:
+          - exp_labels:
+              device: r1
+              site: HQ
+              device_id: id-1
+              severity: warning
+            exp_annotations:
+              summary: r1 memory is high
+              description: Memory utilization is above the profile threshold for 10 minutes.
+      - eval_time: 6m
+        alertname: HighTemperature
+        exp_alerts:
+          - exp_labels:
+              device: r1
+              site: HQ
+              device_id: id-1
+              severity: critical
+            exp_annotations:
+              summary: r1 is overheating
+              description: Temperature is above the profile threshold for 5 minutes.
+      - eval_time: 6m
+        alertname: FanFailure
+        exp_alerts:
+          - exp_labels:
+              device: r1
+              site: HQ
+              device_id: id-1
+              severity: critical
+            exp_annotations:
+              summary: r1 has a fan failure
+              description: At least one reported fan is not in a normal state.
+      - eval_time: 6m
+        alertname: PowerSupplyFailure
+        exp_alerts:
+          - exp_labels:
+              device: r1
+              site: HQ
+              device_id: id-1
+              severity: critical
+            exp_annotations:
+              summary: r1 has a power-supply failure
+              description: At least one reported power supply is not in a normal state.
+      - eval_time: 6m
+        alertname: PSULostRedundancy
+        exp_alerts:
+          - exp_labels:
+              device: r1
+              site: HQ
+              device_id: id-1
+              severity: warning
+            exp_annotations:
+              summary: r1 lost power-supply redundancy
+              description: A multi-supply device has a failed supply.
+
+  - name: stack
+    interval: 1m
+    input_series:
+      - series: 'device_stack_members_total{device="r1",site="HQ"}'
+        values: "2x11 1x6"
+      - series: 'device_stack_master_id{device="r1",site="HQ"}'
+        values: "1x11 2x6"
+      - series: 'device_parent_info{device="r1",site="HQ",device_id="id-1"}'
+        values: "1x17"
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: StackMemberLoss
+        exp_alerts:
+          - exp_labels:
+              device: r1
+              site: HQ
+              device_id: id-1
+              severity: critical
+            exp_annotations:
+              summary: r1 lost a stack member
+              description: The reported stack member count decreased during the last 10 minutes.
+      - eval_time: 12m
+        alertname: StackMasterChange
+        exp_alerts:
+          - exp_labels:
+              device: r1
+              site: HQ
+              device_id: id-1
+              severity: critical
+            exp_annotations:
+              summary: r1 changed stack master
+              description: The stack master member changed during the last 10 minutes.

@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.crud import sites as crud
 from app.db.session import get_session
 from app.schemas import Page, SiteCreate, SiteRead, SiteUpdate
+from app.security import require_admin, require_viewer
 
 router = APIRouter(prefix="/sites", tags=["sites"])
 
@@ -34,7 +35,9 @@ def _reject_nulls(changes: dict[str, object]) -> None:
         )
 
 
-@router.get("", response_model=Page[SiteRead])
+@router.get(
+    "", response_model=Page[SiteRead], dependencies=[Depends(require_viewer)]
+)
 async def list_sites(
     session: Annotated[AsyncSession, Depends(get_session)],
     q: str | None = Query(default=None, max_length=120),
@@ -52,7 +55,11 @@ async def list_sites(
     )
 
 
-@router.get("/{site_id}", response_model=SiteRead)
+@router.get(
+    "/{site_id}",
+    response_model=SiteRead,
+    dependencies=[Depends(require_viewer)],
+)
 async def get_site(
     site_id: int,
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -63,7 +70,12 @@ async def get_site(
     return SiteRead.model_validate(site)
 
 
-@router.post("", response_model=SiteRead, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    response_model=SiteRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_admin)],
+)
 async def create_site(
     payload: SiteCreate,
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -77,7 +89,11 @@ async def create_site(
     return SiteRead.model_validate(site)
 
 
-@router.patch("/{site_id}", response_model=SiteRead)
+@router.patch(
+    "/{site_id}",
+    response_model=SiteRead,
+    dependencies=[Depends(require_admin)],
+)
 async def update_site(
     site_id: int,
     payload: SiteUpdate,
@@ -96,7 +112,11 @@ async def update_site(
     return SiteRead.model_validate(site)
 
 
-@router.delete("/{site_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{site_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_admin)],
+)
 async def delete_site(
     site_id: int,
     session: Annotated[AsyncSession, Depends(get_session)],

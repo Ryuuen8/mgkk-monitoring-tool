@@ -1,0 +1,249 @@
+schema_version: 1
+name: generic-snmp
+collector: snmp
+match: {}
+metrics:
+  system_name:
+    mib: SNMPv2-MIB
+    object: sysName
+    oid: 1.3.6.1.2.1.1.5.0
+    unit: text
+    label: device_system_name
+    scope: system
+    export: false
+  system_description:
+    mib: SNMPv2-MIB
+    object: sysDescr
+    oid: 1.3.6.1.2.1.1.1.0
+    unit: text
+    label: device_system_description
+    scope: system
+    export: false
+  system_uptime:
+    mib: SNMPv2-MIB
+    object: sysUpTime
+    oid: 1.3.6.1.2.1.1.3.0
+    unit: seconds
+    label: device_uptime_seconds
+    scope: system
+    scale: 0.01
+  if_name:
+    mib: IF-MIB
+    object: ifName
+    oid: 1.3.6.1.2.1.31.1.1.1.1
+    unit: text
+    label: interface_name
+    scope: interface
+    table: true
+    export: false
+  if_description:
+    mib: IF-MIB
+    object: ifDescr
+    oid: 1.3.6.1.2.1.2.2.1.2
+    unit: text
+    label: interface_description
+    scope: interface
+    table: true
+    export: false
+  if_admin_status:
+    mib: IF-MIB
+    object: ifAdminStatus
+    oid: 1.3.6.1.2.1.2.2.1.7
+    unit: state
+    label: interface_admin_status
+    scope: interface
+    table: true
+  if_oper_status:
+    mib: IF-MIB
+    object: ifOperStatus
+    oid: 1.3.6.1.2.1.2.2.1.8
+    unit: state
+    label: interface_oper_status
+    scope: interface
+    table: true
+  if_high_speed:
+    mib: IF-MIB
+    object: ifHighSpeed
+    oid: 1.3.6.1.2.1.31.1.1.1.15
+    unit: bits_per_second
+    label: interface_speed_bps
+    scope: interface
+    table: true
+    scale: 1000000
+  if_hc_in_octets:
+    mib: IF-MIB
+    object: ifHCInOctets
+    oid: 1.3.6.1.2.1.31.1.1.1.6
+    fallbacks:
+      - 1.3.6.1.2.1.2.2.1.10
+    unit: bytes
+    label: interface_in_octets_total
+    kind: counter
+    scope: interface
+    table: true
+  if_hc_out_octets:
+    mib: IF-MIB
+    object: ifHCOutOctets
+    oid: 1.3.6.1.2.1.31.1.1.1.10
+    fallbacks:
+      - 1.3.6.1.2.1.2.2.1.16
+    unit: bytes
+    label: interface_out_octets_total
+    kind: counter
+    scope: interface
+    table: true
+  if_in_errors:
+    mib: IF-MIB
+    object: ifInErrors
+    oid: 1.3.6.1.2.1.2.2.1.14
+    unit: errors
+    label: interface_in_errors_total
+    kind: counter
+    scope: interface
+    table: true
+  if_out_errors:
+    mib: IF-MIB
+    object: ifOutErrors
+    oid: 1.3.6.1.2.1.2.2.1.20
+    unit: errors
+    label: interface_out_errors_total
+    kind: counter
+    scope: interface
+    table: true
+  if_in_discards:
+    mib: IF-MIB
+    object: ifInDiscards
+    oid: 1.3.6.1.2.1.2.2.1.13
+    unit: discards
+    label: interface_in_discards_total
+    kind: counter
+    scope: interface
+    table: true
+  if_out_discards:
+    mib: IF-MIB
+    object: ifOutDiscards
+    oid: 1.3.6.1.2.1.2.2.1.19
+    unit: discards
+    label: interface_out_discards_total
+    kind: counter
+    scope: interface
+    table: true
+  if_crc_errors:
+    mib: EtherLike-MIB
+    object: dot3StatsFCSErrors
+    oid: 1.3.6.1.2.1.10.7.2.1.3
+    unit: errors
+    label: interface_in_crc_errors_total
+    kind: counter
+    scope: interface
+    table: true
+  host_cpu_usage:
+    mib: HOST-RESOURCES-MIB
+    object: hrProcessorLoad
+    oid: 1.3.6.1.2.1.25.3.3.1.2
+    unit: percent
+    label: device_cpu_usage_percent
+    scope: health
+    table: true
+    aggregate: mean
+  host_storage_type:
+    mib: HOST-RESOURCES-MIB
+    object: hrStorageType
+    oid: 1.3.6.1.2.1.25.2.3.1.2
+    unit: oid
+    label: host_storage_type
+    scope: health
+    table: true
+    export: false
+  host_storage_units:
+    mib: HOST-RESOURCES-MIB
+    object: hrStorageAllocationUnits
+    oid: 1.3.6.1.2.1.25.2.3.1.4
+    unit: bytes
+    label: host_storage_allocation_units
+    scope: health
+    table: true
+    export: false
+  host_storage_size:
+    mib: HOST-RESOURCES-MIB
+    object: hrStorageSize
+    oid: 1.3.6.1.2.1.25.2.3.1.5
+    unit: allocation_units
+    label: host_storage_size
+    scope: health
+    table: true
+    export: false
+  host_storage_used:
+    mib: HOST-RESOURCES-MIB
+    object: hrStorageUsed
+    oid: 1.3.6.1.2.1.25.2.3.1.6
+    unit: allocation_units
+    label: host_storage_used
+    scope: health
+    table: true
+    export: false
+  memory_total_bytes:
+    mib: HOST-RESOURCES-MIB
+    object: hrStorageSize
+    oid: 1.3.6.1.2.1.25.2.3.1.5
+    unit: bytes
+    label: device_memory_total_bytes
+    scope: health
+    table: true
+    aggregate: sum
+    multiply_by: host_storage_units
+    filter_metric: host_storage_type
+    filter_values:
+      - 1.3.6.1.2.1.25.2.1.2
+      - "2"
+  memory_used_bytes:
+    mib: HOST-RESOURCES-MIB
+    object: hrStorageUsed
+    oid: 1.3.6.1.2.1.25.2.3.1.6
+    unit: bytes
+    label: device_memory_used_bytes
+    scope: health
+    table: true
+    aggregate: sum
+    multiply_by: host_storage_units
+    filter_metric: host_storage_type
+    filter_values:
+      - 1.3.6.1.2.1.25.2.1.2
+      - "2"
+  lldp_remote_system_name:
+    mib: LLDP-MIB
+    object: lldpRemSysName
+    oid: 1.0.8802.1.1.2.1.4.1.1.9
+    unit: text
+    label: lldp_remote_system_name
+    scope: aux
+    table: true
+    export: false
+  bridge_base_port_ifindex:
+    mib: BRIDGE-MIB
+    object: dot1dBasePortIfIndex
+    oid: 1.3.6.1.2.1.17.1.4.1.2
+    unit: index
+    label: bridge_base_port_ifindex
+    scope: aux
+    table: true
+    export: false
+thresholds:
+  latency_ms: 150
+  packet_loss_percent: 5
+  cpu_percent: 85
+  memory_percent: 90
+  temperature_celsius: 70
+  utilization_ratio: 0.8
+  traffic_drop_ratio: 0.05
+flags:
+  if64: true
+  lldp: true
+  bridge: true
+  per_vlan_walk: false
+  snmp_timeout_seconds: 2
+  snmp_retries: 1
+ssh:
+  enabled: false
+  commands: []
+  max_sessions: 1

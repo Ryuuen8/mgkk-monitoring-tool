@@ -1,0 +1,164 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": { "type": "grafana", "uid": "-- Grafana --" },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "editable": false,
+  "graphTooltip": 0,
+  "id": null,
+  "panels": [
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "options": { "0": { "color": "red", "text": "Down" }, "1": { "color": "green", "text": "Up" } }, "type": "value" }
+          ]
+        },
+        "overrides": []
+      },
+      "gridPos": { "h": 6, "w": 4, "x": 0, "y": 0 },
+      "id": 1,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "background" },
+      "targets": [{ "expr": "device_up{device=~\"$device\"}", "legendFormat": "{{device}}", "refId": "A" }],
+      "title": "Availability",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100 }, "overrides": [] },
+      "gridPos": { "h": 6, "w": 5, "x": 4, "y": 0 },
+      "id": 2,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } },
+      "targets": [{ "expr": "device_cpu_usage_percent{device=~\"$device\"}", "legendFormat": "{{device}}", "refId": "A" }],
+      "title": "CPU %",
+      "type": "gauge"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100 }, "overrides": [] },
+      "gridPos": { "h": 6, "w": 5, "x": 9, "y": 0 },
+      "id": 3,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } },
+      "targets": [
+        { "expr": "100 * device_memory_used_bytes{device=~\"$device\"} / device_memory_total_bytes{device=~\"$device\"}", "legendFormat": "{{device}}", "refId": "A" }
+      ],
+      "title": "Memory %",
+      "type": "gauge"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100 }, "overrides": [] },
+      "gridPos": { "h": 6, "w": 5, "x": 14, "y": 0 },
+      "id": 4,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false } },
+      "targets": [
+        { "expr": "packet_loss_percent{device=~\"$device\"}", "legendFormat": "{{device}}", "refId": "A" }
+      ],
+      "title": "Packet loss %",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "celsius" }, "overrides": [] },
+      "gridPos": { "h": 6, "w": 5, "x": 19, "y": 0 },
+      "id": 5,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "background" },
+      "targets": [{ "expr": "device_temperature_celsius{device=~\"$device\"}", "legendFormat": "{{device}}", "refId": "A" }],
+      "title": "Temperature",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "short", "min": 0 }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 6 },
+      "id": 6,
+      "options": { "legend": { "showLegend": true } },
+      "targets": [
+        { "expr": "sum(interface_in_bits_per_second{device=~\"$device\"}) / 1000000", "legendFormat": "{{device}} inbound", "refId": "A" },
+        { "expr": "sum(interface_out_bits_per_second{device=~\"$device\"}) / 1000000", "legendFormat": "{{device}} outbound", "refId": "B" }
+      ],
+      "title": "Interface traffic (Mbps)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100 }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 6 },
+      "id": 7,
+      "options": { "legend": { "showLegend": true } },
+      "targets": [
+        { "expr": "interface_in_utilization_ratio{device=~\"$device\",interface=~\"$interface\"} * 100", "legendFormat": "{{interface}} in", "refId": "A" },
+        { "expr": "interface_out_utilization_ratio{device=~\"$device\",interface=~\"$interface\"} * 100", "legendFormat": "{{interface}} out", "refId": "B" }
+      ],
+      "title": "Interface utilization %",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "cps" }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 14 },
+      "id": 8,
+      "options": { "legend": { "showLegend": true } },
+      "targets": [
+        { "expr": "rate(interface_in_errors_total{device=~\"$device\",interface=~\"$interface\"}[5m])", "legendFormat": "{{interface}} in errors", "refId": "A" },
+        { "expr": "rate(interface_out_errors_total{device=~\"$device\",interface=~\"$interface\"}[5m])", "legendFormat": "{{interface}} out errors", "refId": "B" },
+        { "expr": "rate(interface_in_discards_total{device=~\"$device\",interface=~\"$interface\"}[5m])", "legendFormat": "{{interface}} in discards", "refId": "C" },
+        { "expr": "rate(interface_out_discards_total{device=~\"$device\",interface=~\"$interface\"}[5m])", "legendFormat": "{{interface}} out discards", "refId": "D" }
+      ],
+      "title": "Errors and discards",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": ["mgkk", "router", "network"],
+  "templating": {
+    "list": [
+      {
+        "current": {},
+        "name": "datasource",
+        "options": [],
+        "query": "prometheus",
+        "refresh": 1,
+        "type": "datasource"
+      },
+      {
+        "current": {},
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "definition": "label_values(interface_in_octets_total, device)",
+        "includeAll": true,
+        "multi": true,
+        "name": "device",
+        "query": "label_values(interface_in_octets_total, device)",
+        "refresh": 1,
+        "type": "query"
+      },
+      {
+        "current": {},
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "definition": "label_values(interface_in_octets_total{device=~\"$device\"}, interface)",
+        "includeAll": true,
+        "multi": true,
+        "name": "interface",
+        "query": "label_values(interface_in_octets_total{device=~\"$device\"}, interface)",
+        "refresh": 1,
+        "type": "query"
+      }
+    ]
+  },
+  "time": { "from": "now-24h", "to": "now" },
+  "timezone": "browser",
+  "title": "Router Health",
+  "uid": "mgkk-router-health",
+  "version": 1
+}

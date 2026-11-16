@@ -111,26 +111,118 @@ The collector reads the Cisco interfaces-oper model first and falls back to
 uses the five-minute leaf when the device exposes it. Interface counters and
 rates appear as `interface_*` metrics with the same labels as SNMP devices.
 
-## API and dashboard spot checks
+## Cisco OID and SSH verification
 
-The interface history endpoint accepts only 24-hour, 7-day, and 30-day ranges:
+`docs/cisco-oid-table.md` lists every Cisco OID the profiles use, the profile
+file and metric key it feeds, and whether a row is covered by a replay fixture.
+None of those rows has been confirmed against a real device or a real captured
+walk yet: `tests/fixtures/walks/cisco-iosxe.snmprec` is a hand-built sample of
+the expected schema, not a recording. When a lab IOS-XE device is available,
+confirm each row with:
 
 ```text
-GET /api/v1/devices/{device_uuid}/interfaces/{interface_id}/metrics?range_hours=24&step_seconds=300
-GET /api/v1/devices/{device_uuid}/interfaces/{interface_id}/metrics?range_hours=168&step_seconds=1800
-GET /api/v1/devices/{device_uuid}/interfaces/{interface_id}/metrics?range_hours=720&step_seconds=3600
+snmpwalk -v2c -c <lab-community> -On <device> 1.3.6.1.4.1.9.9.109.1.1.1.1.8
+snmpwalk -v2c -c <lab-community> -On <device> 1.3.6.1.4.1.9.9.48.1.1.1.5
+snmpwalk -v2c -c <lab-community> -On <device> 1.3.6.1.4.1.9.9.48.1.1.1.6
+snmpwalk -v2c -c <lab-community> -On <device> 1.3.6.1.4.1.9.9.13.1.3
+snmpwalk -v2c -c <lab-community> -On <device> 1.3.6.1.4.1.9.9.13.1.4
+snmpwalk -v2c -c <lab-community> -On <device> 1.3.6.1.4.1.9.9.13.1.5
+snmpwalk -v2c -c <lab-community> -On <device> 1.3.6.1.4.1.9.9.117.1.1.2
+snmpwalk -v2c -c <lab-community> -On <device> 1.3.6.1.4.1.9.9.500.1.2.1
+snmpwalk -v2c -c <lab-community> -On <device> 1.3.6.1.2.1.10.7.2.1.3
 ```
 
-In Prometheus, query `interface_in_bytes_total`, `interface_out_bytes_total`,
-`interface_in_utilization_percent`, `interface_out_utilization_percent`, and
-`rate(interface_crc_errors_total[5m])`. Confirm every interface time series
-uses only `device`, `interface`, and `site` labels. Operational snapshots
-(DHCP leases, ARP entries, and wireless summaries) are PostgreSQL data and
-must not appear as Prometheus labels.
+Empty output for a subtree means the platform does not implement that MIB;
+record the gap instead of treating it as a collector bug. Capture the actual
+walk (for example with `snmprec` output from `snmpsim-record` or
+`snmpwalk -Oqn`) and commit it as a fixture before changing profile OIDs.
 
-Grafana provisions **Generic Router/Switch Health**, **MikroTik Router
-Health**, and **Cisco Router/Switch Health** from
-`deploy/grafana/dashboards/`. Confirm that dashboard traffic, utilization,
-errors, CRC/FCS, CPU, memory, and environmental-health series match the
-corresponding UI and device output over the same time range and interface
-selection.
+Optional SSH collection is disabled by default and must stay read-only on the
+device account. To check it, enable it in the device profile, set
+`ssh_credential_profile_id` on the device, and confirm that only allowlisted
+`show`/`display` commands from the profile run (the collector rejects other
+commands and shell metacharacters). The parsed output lands as the `ssh` and
+`ssh_inventory` snapshots in the device detail API response; confirm the
+hostname, model, serial number, and version match the device. Concurrent SSH
+sessions are capped per device by the profile's `max_sessions` (1 by default)
+and globally at four.
+
+## API and dashboard spot checks
+
+The interface history endpoints accept only 24-hour, 7-day, and 30-day ranges:
+
+```text
+GET /api/v1/devices/{device_uuid}/interfaces/summary
+GET /api/v1/devices/{device_uuid}/bandwidth?range_hours=24&step_seconds=300
+GET /api/v1/devices/{device_uuid}/bandwidth?range_hours=168&step_seconds=1800
+GET /api/v1/devices/{device_uuid}/bandwidth?range_hours=720&step_seconds=3600
+GET /api/v1/devices/{device_uuid}/interfaces/{interface_id}/metrics?range_hours=24&step_seconds=300
+PATCH /api/v1/devices/{device_uuid}/interfaces/{interface_id}   {"speed_override_bps": 1000000000}
+PATCH /api/v1/devices/{device_uuid}/interfaces/{interface_id}   {"speed_override_bps": null}
+```
+
+`/interfaces/summary` returns the current in/out rate and utilization for every
+interface of one device. `/bandwidth` aggregates every interface into one
+in/out series plus current and peak values; the per-link endpoint adds the
+same `summary` block to its history, and a `null` override clears a manual
+speed. A zero or negative override returns 422.
+
+In Prometheus, query `interface_in_octets_total`, `interface_out_octets_total`,
+`interface_in_bits_per_second`, `interface_out_bits_per_second`,
+`interface_in_utilization_ratio`, `interface_out_utilization_ratio`, and
+`rate(interface_in_crc_errors_total[5m])`. Confirm every interface time series
+uses only `device`, `interface`, and `site` labels. Device-level series such as
+`snmp_up`, `device_uptime_seconds`, `device_cpu_usage_percent`,
+`device_memory_used_bytes`, `device_memory_total_bytes`,
+`device_temperature_celsius`, `device_fan_status`,
+`device_power_supply_status`, `device_power_supplies_total`,
+`device_power_supplies_failed`, `device_power_redundancy_status`,
+`device_stack_members_total`, `device_stack_ready`, and
+`device_stack_roles_ok` use only `device` and `site`. Operational snapshots
+(DHCP leases, ARP entries, wireless summaries, and SSH output) are PostgreSQL
+data and must not appear as Prometheus labels.
+
+The recording rules live in `deploy/prometheus/rules/telemetry.yml` and are
+mounted into Prometheus by `compose.yaml`. `interface_*_bits_per_second` is
+`rate(..._octets_total[5m]) * 8`;
+`interface_*_utilization_ratio` is that rate divided by `interface_speed_bps`
+and is only emitted when the speed is known and non-zero. Rates are never
+computed in Python.
+
+Grafana provisions **Router Health** (`mgkk-router-health`) and **Switch
+Health** (`mgkk-switch-health`) from `deploy/grafana/dashboards/`, next to the
+existing Generic, MikroTik, and Cisco dashboards. Router Health shows
+availability, CPU, memory, aggregate in/out Mbps, interface utilization,
+packet loss, errors and discards, and temperature. Switch Health shows
+ports up/total, an admin/oper status table, per-port traffic and utilization,
+errors, CRC/FCS errors, discards, port speed, and fan/PSU/temperature health.
+Confirm each panel matches the device page summary tiles and the device's own
+counters over the same range and interface selection.
+
+In the UI, open a device and check that:
+
+1. The summary tiles show availability, CPU, memory, aggregate in/out, interface
+   utilization, packet loss, errors/discards, and temperature (or the switch
+   equivalents: ports up, peak port utilization, errors, CRC, discards, port
+   speed, hardware health, temperature).
+2. **Device bandwidth** switches between 24 hours, 7 days, and 30 days and
+   shows current and peak in/out rates.
+3. **Interfaces** lists admin and operational status, effective speed, current
+   in/out rate, utilization, and errors/CRC/discards; selecting a link draws its
+   traffic, utilization, and error charts for the same range.
+4. A device with no matching profile shows the **basic metrics only** banner and
+   `None (basic metrics only)` under Monitoring profile; the **Coverage** tab
+   lists it under "Needs a profile".
+
+Run the automated checks with:
+
+```text
+uv run pytest tests/test_v1_api.py tests/test_metrics_api.py tests/test_grafana_dashboards.py
+cd frontend && npm test && npm run build
+cd frontend && E2E_BASE_URL=http://localhost:5173 E2E_DEVICE_IP=<lab-device-ip> npx playwright test
+```
+
+The Playwright test skips itself unless `E2E_BASE_URL` and `E2E_DEVICE_IP` are
+set; it needs at least one SNMP credential profile and leaves the added device
+in the inventory for manual cleanup.
+

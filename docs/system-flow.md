@@ -161,9 +161,10 @@ are never labels.
    Cisco messages, matches the source address to a device's management IP,
    stores critical events in `syslog_events`, and publishes `syslog_event`.
 5. **Push to browsers.** `/api/v1/ws/events` subscribes to the `mgkk:events`
-   channel, optionally checks `WS_AUTH_TOKEN`, filters by `site`/`device`, and
-   streams events plus 25-second heartbeats. The UI updates status badges and
-   refreshes the alert and syslog views.
+   channel, validates the Keycloak access token offered as the `bearer`
+   WebSocket subprotocol, filters by `site`/`device`, and streams events plus
+   25-second heartbeats. The UI updates status badges and refreshes the alert
+   and syslog views.
 6. **Silence planned work.** Maintenance windows create Alertmanager silences
    for a device, site code, or each group member. The DB window is also
    authoritative for webhook suppression, so a temporarily unreachable
@@ -250,8 +251,9 @@ in-app orientation before the following demo:
   not evaluate rules. Parent inhibition depends on the v1 `parent_device_id`
   inventory links and the Prometheus `device_id` → `parent_device_id` relabel.
 - Syslog uses unauthenticated UDP/TCP; restrict port 5514 to the management
-  network. The WebSocket is open unless `WS_AUTH_TOKEN` is set, and the API has
-  no user authentication, so keep the whole stack on a trusted network.
+  network. Every HTTP API route and the WebSocket require a Keycloak token;
+  keep the stack on the management network until the Caddy TLS proxy is in
+  place.
 - Maintenance-window silence creation is best effort. Suppression recorded in
   `alert_events` still applies when Alertmanager is unreachable, but external
   Alertmanager notifications may not be silenced until it recovers.

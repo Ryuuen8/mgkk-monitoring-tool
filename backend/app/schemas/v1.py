@@ -50,10 +50,15 @@ class DeviceV1Create(BaseModel):
     device_type: DeviceType = DeviceType.OTHER
     check_type: DeviceCheckType = DeviceCheckType.PING_ONLY
     credential_profile_id: int | None = None
+    ssh_credential_profile_id: int | None = None
     vendor: str | None = Field(default=None, max_length=64)
     model: str | None = Field(default=None, max_length=120)
     os_family: OsFamily | None = None
     os_version: str | None = Field(default=None, max_length=64)
+    serial_number: str | None = Field(default=None, max_length=120)
+    profile: str | None = Field(default=None, max_length=64)
+    ping_count: int = Field(default=5, ge=1, le=20)
+    ping_timeout_seconds: float = Field(default=2.0, ge=0.1, le=30)
     parent_device_id: UUID | None = None
     active: bool = True
 
@@ -61,6 +66,13 @@ class DeviceV1Create(BaseModel):
     @classmethod
     def validate_mac(cls, value: str | None) -> str | None:
         return normalize_mac(value)
+
+    @field_validator("profile")
+    @classmethod
+    def clean_profile(cls, value: str | None) -> str | None:
+        if not value:
+            return None
+        return value.strip() or None
 
     @field_serializer("ip_address")
     def serialize_ip(self, value: IPvAnyAddress) -> str:
@@ -76,10 +88,15 @@ class DeviceV1Update(BaseModel):
     device_type: DeviceType | None = None
     check_type: DeviceCheckType | None = None
     credential_profile_id: int | None = None
+    ssh_credential_profile_id: int | None = None
     vendor: str | None = Field(default=None, max_length=64)
     model: str | None = Field(default=None, max_length=120)
     os_family: OsFamily | None = None
     os_version: str | None = Field(default=None, max_length=64)
+    serial_number: str | None = Field(default=None, max_length=120)
+    profile: str | None = Field(default=None, max_length=64)
+    ping_count: int | None = Field(default=None, ge=1, le=20)
+    ping_timeout_seconds: float | None = Field(default=None, ge=0.1, le=30)
     parent_device_id: UUID | None = None
     active: bool | None = None
 
@@ -87,6 +104,13 @@ class DeviceV1Update(BaseModel):
     @classmethod
     def validate_mac(cls, value: str | None) -> str | None:
         return normalize_mac(value)
+
+    @field_validator("profile")
+    @classmethod
+    def clean_profile(cls, value: str | None) -> str | None:
+        if not value:
+            return None
+        return value.strip() or None
 
     @field_serializer("ip_address")
     def serialize_ip(self, value: IPvAnyAddress | None) -> str | None:
@@ -105,11 +129,19 @@ class DeviceV1Read(BaseModel):
     device_type: DeviceType
     check_type: DeviceCheckType
     credential_profile_id: int | None
+    ssh_credential_profile_id: int | None
     vendor: str | None
     model: str | None
     os_family: OsFamily | None
     os_version: str | None
+    serial_number: str | None
+    profile: str | None
+    profile_pinned: bool
+    basic_metrics_only: bool
+    ping_count: int
+    ping_timeout_seconds: float
     parent_device_id: UUID | None
+    parent_name: str | None
     active: bool
     cpu_usage_percent: float | None
     memory_total_bytes: int | None

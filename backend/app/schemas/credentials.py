@@ -37,21 +37,15 @@ class CredentialProfileCreate(BaseModel):
                 raise ValueError("SNMP v3 requires a username and auth protocol")
             if len(self.secret.encode("utf-8")) < 8:
                 raise ValueError("SNMP v3 authentication passphrases need 8 bytes")
-            if self.privacy_protocol is None:
-                raise ValueError("SNMP v3 requires a privacy protocol selection")
-            if (
-                self.privacy_secret is not None
-                and len(self.privacy_secret.encode("utf-8")) < 8
-            ):
+            if self.privacy_protocol is not SnmpPrivacyProtocol.AES128:
+                raise ValueError("SNMP v3 profiles require AES-128 privacy (authPriv)")
+            if self.privacy_secret is None:
+                raise ValueError("SNMP v3 requires a privacy passphrase")
+            if len(self.privacy_secret.encode("utf-8")) < 8:
                 raise ValueError("SNMP v3 privacy passphrases need 8 bytes")
-            if (self.privacy_protocol is SnmpPrivacyProtocol.AES128) != (
-                self.privacy_secret is not None
-            ):
-                raise ValueError("AES-128 privacy requires a privacy secret")
         elif not self.username:
             raise ValueError(
-                "RouterOS API, Cisco RESTCONF, and Cisco SSH profiles "
-                "require a username"
+                "RouterOS API, RESTCONF, and SSH profiles require a username"
             )
         elif (
             self.auth_protocol is not None

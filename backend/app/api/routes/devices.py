@@ -22,7 +22,10 @@ from app.models import (
     DeviceType,
     NetworkInterface,
 )
+from app.profiles import BASELINE_PROFILE
+from app.profiles.detection import detect_device_profile
 from app.schemas import (
+    BandwidthSummary,
     DeviceCreate,
     DeviceDetail,
     DeviceMetrics,
@@ -36,6 +39,7 @@ from app.schemas import (
     NetworkInterfaceRead,
     Page,
 )
+from app.security import require_admin, require_operator, require_viewer
 from app.services import fingerprint as fingerprint_service
 from app.services import prometheus
 
@@ -47,6 +51,7 @@ DEVICE_MAC_CONFLICT = "a device with this MAC address already exists"
 SITE_NOT_FOUND = "site not found"
 PARENT_NOT_FOUND = "parent device not found"
 SELF_PARENT = "device cannot be its own parent"
+PARENT_CYCLE = "parent relationship would create a cycle"
 
 # Fields that map to NOT NULL columns; an explicit null in PATCH is a client
 # error, not a conflict with an existing row.
@@ -58,6 +63,8 @@ REQUIRED_FIELDS = (
     "check_type",
     "collector",
     "poll_interval_seconds",
+    "ping_count",
+    "ping_timeout_seconds",
     "is_active",
     "tags",
 )
@@ -115,20 +122,37 @@ async def _check_parent(
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT, PARENT_NOT_FOUND
         )
+    if device_id is None:
+        return
+    ancestor_id = await session.scalar(
+        select(Device.parent_device_id).where(Device.id == parent_device_id)
+    )
+    seen = {parent_device_id}
+    while ancestor_id is not None:
+        if ancestor_id == device_id:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT, PARENT_CYCLE
+            )
+        if ancestor_id in seen:
+            break
+        seen.add(ancestor_id)
+        ancestor_id = await session.scalar(
+            select(Device.parent_device_id).where(Device.id == ancestor_id)
+        )
 
 
 async def _check_credential_profile(
     session: AsyncSession,
     check_type: DeviceCheckType,
     credential_profile_id: int | None,
-) -> None:
+) -> CredentialProfile | None:
     if check_type == DeviceCheckType.PING_ONLY:
         if credential_profile_id is not None:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
                 "ping-only checks must not have a credential profile",
             )
-        return
+        return None
     if credential_profile_id is None:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -154,6 +178,35 @@ async def _check_credential_profile(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "credential profile type does not match the device check type",
         )
+    return profile
+
+
+async def _check_ssh_credential_profile(
+    session: AsyncSession,
+    check_type: DeviceCheckType,
+    credential_profile_id: int | None,
+) -> CredentialProfile | None:
+    if credential_profile_id is None:
+        return None
+    if check_type is not DeviceCheckType.SNMP:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "SSH collection requires an SNMP check type",
+        )
+    profile = await session.get(CredentialProfile, credential_profile_id)
+    if profile is None:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "SSH credential profile not found"
+        )
+    if profile.credential_type not in {
+        CredentialType.SSH,
+        CredentialType.CISCO_SSH,
+    }:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "SSH collection requires an SSH credential profile",
+        )
+    return profile
 
 
 def _check_collector(check_type: DeviceCheckType, collector: CollectorType) -> None:
@@ -213,7 +266,19 @@ def _matrix_points(result: list[dict[str, Any]]) -> list[MetricPoint]:
     return points
 
 
-@router.get("/status", response_model=DeviceStatusList)
+def _summary_current_peak(
+    points: list[MetricPoint],
+) -> tuple[float | None, float | None]:
+    if not points:
+        return None, None
+    return points[-1].value, max(point.value for point in points)
+
+
+@router.get(
+    "/status",
+    response_model=DeviceStatusList,
+    dependencies=[Depends(require_viewer)],
+)
 async def list_device_status(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> DeviceStatusList:
@@ -263,7 +328,7 @@ async def list_device_status(
     return DeviceStatusList(items=items)
 
 
-@router.get("/fingerprint")
+@router.get("/fingerprint", dependencies=[Depends(require_operator)])
 def fingerprint_device(ip: str = Query(..., min_length=1)) -> dict[str, object]:
     """Probe a host and suggest a device type from its open ports."""
     result = fingerprint_service.fingerprint(ip)
@@ -276,7 +341,9 @@ def fingerprint_device(ip: str = Query(..., min_length=1)) -> dict[str, object]:
 
 
 @router.get(
-    "/{device_id}/interfaces", response_model=list[NetworkInterfaceRead]
+    "/{device_id}/interfaces",
+    response_model=list[NetworkInterfaceRead],
+    dependencies=[Depends(require_viewer)],
 )
 async def list_device_interfaces(
     device_id: int,
@@ -296,6 +363,7 @@ async def list_device_interfaces(
 @router.patch(
     "/{device_id}/interfaces/{interface_id}",
     response_model=NetworkInterfaceRead,
+    dependencies=[Depends(require_operator)],
 )
 async def update_interface_link_speed(
     device_id: int,
@@ -311,7 +379,7 @@ async def update_interface_link_speed(
     )
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "interface not found")
-    row.link_speed_override_mbps = payload.link_speed_override_mbps
+    row.speed_override_bps = payload.speed_override_bps
     await session.commit()
     await session.refresh(row)
     return NetworkInterfaceRead.model_validate(row)
@@ -320,6 +388,7 @@ async def update_interface_link_speed(
 @router.get(
     "/{device_id}/interfaces/{interface_id}/metrics",
     response_model=InterfaceMetrics,
+    dependencies=[Depends(require_viewer)],
 )
 async def get_interface_metrics(
     device_id: int,
@@ -353,12 +422,8 @@ async def get_interface_metrics(
     )
     rate_window = max(device.poll_interval_seconds * 2, 300)
     queries = {
-        "in_bits_per_second": (
-            f"rate(interface_in_bytes_total{{{selector}}}[{rate_window}s]) * 8"
-        ),
-        "out_bits_per_second": (
-            f"rate(interface_out_bytes_total{{{selector}}}[{rate_window}s]) * 8"
-        ),
+        "in_bits_per_second": f"interface_in_bits_per_second{{{selector}}}",
+        "out_bits_per_second": f"interface_out_bits_per_second{{{selector}}}",
         "in_errors_per_second": (
             f"rate(interface_in_errors_total{{{selector}}}[{rate_window}s])"
         ),
@@ -366,7 +431,7 @@ async def get_interface_metrics(
             f"rate(interface_out_errors_total{{{selector}}}[{rate_window}s])"
         ),
         "crc_errors_per_second": (
-            f"rate(interface_crc_errors_total{{{selector}}}[{rate_window}s])"
+            f"rate(interface_in_crc_errors_total{{{selector}}}[{rate_window}s])"
         ),
         "in_discards_per_second": (
             f"rate(interface_in_discards_total{{{selector}}}[{rate_window}s])"
@@ -374,13 +439,11 @@ async def get_interface_metrics(
         "out_discards_per_second": (
             f"rate(interface_out_discards_total{{{selector}}}[{rate_window}s])"
         ),
-        "in_utilization": f"interface_in_link_utilization_ratio{{{selector}}}",
-        "out_utilization": f"interface_out_link_utilization_ratio{{{selector}}}",
         "in_utilization_percent": (
-            f"interface_in_utilization_percent{{{selector}}}"
+            f"interface_in_utilization_ratio{{{selector}}} * 100"
         ),
         "out_utilization_percent": (
-            f"interface_out_utilization_percent{{{selector}}}"
+            f"interface_out_utilization_ratio{{{selector}}} * 100"
         ),
     }
     try:
@@ -396,16 +459,32 @@ async def get_interface_metrics(
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY, f"prometheus query failed: {exc}"
         ) from exc
+    in_current, in_peak = _summary_current_peak(result["in_bits_per_second"])
+    out_current, out_peak = _summary_current_peak(result["out_bits_per_second"])
+    in_util_current, _ = _summary_current_peak(result["in_utilization_percent"])
+    out_util_current, _ = _summary_current_peak(result["out_utilization_percent"])
     return InterfaceMetrics(
         interface_id=row.id,
         interface_name=row.name,
         range_seconds=range_hours * 3600,
         step_seconds=step_seconds,
+        summary=BandwidthSummary(
+            current_in_bits_per_second=in_current,
+            current_out_bits_per_second=out_current,
+            peak_in_bits_per_second=in_peak,
+            peak_out_bits_per_second=out_peak,
+            current_in_utilization_percent=in_util_current,
+            current_out_utilization_percent=out_util_current,
+        ),
         **result,
     )
 
 
-@router.get("/{device_id}/metrics", response_model=DeviceMetrics)
+@router.get(
+    "/{device_id}/metrics",
+    response_model=DeviceMetrics,
+    dependencies=[Depends(require_viewer)],
+)
 async def get_device_metrics(
     device_id: int,
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -456,7 +535,9 @@ async def get_device_metrics(
     )
 
 
-@router.get("", response_model=Page[DeviceRead])
+@router.get(
+    "", response_model=Page[DeviceRead], dependencies=[Depends(require_viewer)]
+)
 async def list_devices(
     session: Annotated[AsyncSession, Depends(get_session)],
     site_id: int | None = None,
@@ -481,7 +562,11 @@ async def list_devices(
     )
 
 
-@router.get("/{device_id}", response_model=DeviceDetail)
+@router.get(
+    "/{device_id}",
+    response_model=DeviceDetail,
+    dependencies=[Depends(require_viewer)],
+)
 async def get_device(
     device_id: int,
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -492,14 +577,22 @@ async def get_device(
     return DeviceDetail.model_validate(device)
 
 
-@router.post("", response_model=DeviceDetail, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    response_model=DeviceDetail,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_operator)],
+)
 async def create_device(
     payload: DeviceCreate,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> DeviceDetail:
     await _check_site(session, payload.site_id)
-    await _check_credential_profile(
+    credential_profile = await _check_credential_profile(
         session, payload.check_type, payload.credential_profile_id
+    )
+    await _check_ssh_credential_profile(
+        session, payload.check_type, payload.ssh_credential_profile_id
     )
     _check_collector(payload.check_type, payload.collector)
     await _check_mac(session, payload.mac)
@@ -508,11 +601,29 @@ async def create_device(
     groups = await _resolve_groups(session, payload.group_ids)
 
     try:
-        device = await crud.create_device(session, payload, groups)
+        device = await crud.create_device(
+            session,
+            payload,
+            groups,
+            basic_metrics_only=payload.profile == BASELINE_PROFILE,
+        )
     except IntegrityError:
         raise HTTPException(
             status.HTTP_409_CONFLICT, DEVICE_NAME_CONFLICT
         ) from None
+
+    if (
+        device.check_type is DeviceCheckType.SNMP
+        and device.profile is None
+        and credential_profile is not None
+    ):
+        detected = await detect_device_profile(
+            str(device.mgmt_ip), credential_profile
+        )
+        device.profile = detected.profile
+        device.basic_metrics_only = detected.basic_metrics_only
+        await session.commit()
+        await session.refresh(device)
 
     detail = await crud.get_device_detail(session, device.id)
     if detail is None:  # pragma: no cover - just committed
@@ -520,7 +631,11 @@ async def create_device(
     return DeviceDetail.model_validate(detail)
 
 
-@router.patch("/{device_id}", response_model=DeviceDetail)
+@router.patch(
+    "/{device_id}",
+    response_model=DeviceDetail,
+    dependencies=[Depends(require_operator)],
+)
 async def update_device(
     device_id: int,
     payload: DeviceUpdate,
@@ -536,10 +651,15 @@ async def update_device(
         await _check_site(session, changes["site_id"])
     if changes.get("parent_device_id") is not None:
         await _check_parent(session, changes["parent_device_id"], device_id)
-    await _check_credential_profile(
+    credential_profile = await _check_credential_profile(
         session,
         changes.get("check_type", device.check_type),
         changes.get("credential_profile_id", device.credential_profile_id),
+    )
+    await _check_ssh_credential_profile(
+        session,
+        changes.get("check_type", device.check_type),
+        changes.get("ssh_credential_profile_id", device.ssh_credential_profile_id),
     )
     _check_collector(
         changes.get("check_type", device.check_type),
@@ -562,13 +682,39 @@ async def update_device(
             status.HTTP_409_CONFLICT, DEVICE_NAME_CONFLICT
         ) from None
 
+    if "profile" in changes:
+        if device.profile is None:
+            device.profile_pinned = False
+            if (
+                device.check_type is DeviceCheckType.SNMP
+                and credential_profile is not None
+            ):
+                detected = await detect_device_profile(
+                    str(device.mgmt_ip), credential_profile
+                )
+                device.profile = detected.profile
+                device.basic_metrics_only = detected.basic_metrics_only
+            else:
+                device.basic_metrics_only = False
+        else:
+            device.profile_pinned = True
+            device.basic_metrics_only = (
+                device.profile == BASELINE_PROFILE
+            )
+        await session.commit()
+        await session.refresh(device)
+
     detail = await crud.get_device_detail(session, device_id)
     if detail is None:  # pragma: no cover - row still exists
         raise HTTPException(status.HTTP_404_NOT_FOUND, DEVICE_NOT_FOUND)
     return DeviceDetail.model_validate(detail)
 
 
-@router.delete("/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{device_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_admin)],
+)
 async def delete_device(
     device_id: int,
     session: Annotated[AsyncSession, Depends(get_session)],

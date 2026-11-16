@@ -21,7 +21,11 @@ from app.collectors.base import (
     SystemInfo,
 )
 from app.models import CredentialType, Device
-from app.models.credentials import SnmpAuthProtocol, SnmpPrivacyProtocol
+from app.models.credentials import (
+    CredentialProfile,
+    SnmpAuthProtocol,
+    SnmpPrivacyProtocol,
+)
 from app.services.credentials import decrypt_secret
 
 logger = logging.getLogger(__name__)
@@ -30,6 +34,11 @@ SYSTEM_OIDS = {
     "description": "1.3.6.1.2.1.1.1.0",
     "uptime": "1.3.6.1.2.1.1.3.0",
     "name": "1.3.6.1.2.1.1.5.0",
+}
+
+IDENTITY_OIDS = {
+    "object_id": "1.3.6.1.2.1.1.2.0",
+    "description": SYSTEM_OIDS["description"],
 }
 
 IF_NAME = "1.3.6.1.2.1.31.1.1.1.1"
@@ -52,6 +61,7 @@ INTERFACE_COLUMNS = {
 }
 
 HOST_CPU_LOAD = "1.3.6.1.2.1.25.3.3.1.2"
+STORAGE_RAM_OID = "1.3.6.1.2.1.25.2.1.2"
 HOST_STORAGE = {
     "type": "1.3.6.1.2.1.25.2.3.1.2",
     "allocation_units": "1.3.6.1.2.1.25.2.3.1.4",
@@ -100,10 +110,7 @@ _HOST_STORAGE = HOST_STORAGE
 _ENTITY_SENSOR_COLUMNS = ENTITY_SENSOR_COLUMNS
 
 
-def _auth_for_device(device: Device) -> Any:
-    profile = device.credential_profile
-    if profile is None:
-        raise RuntimeError("SNMP device has no credential profile")
+def _auth_for_profile(profile: CredentialProfile) -> Any:
     if profile.credential_type == CredentialType.SNMP_V2C:
         return hlapi.CommunityData(decrypt_secret(profile.secret_ciphertext), mpModel=1)
     if profile.credential_type != CredentialType.SNMP_V3 or not profile.username:
@@ -133,7 +140,16 @@ def _auth_for_device(device: Device) -> Any:
     )
 
 
-async def open_target(device: Device) -> tuple[Any, Any, Any]:
+def _auth_for_device(device: Device) -> Any:
+    profile = device.credential_profile
+    if profile is None:
+        raise RuntimeError("SNMP device has no credential profile")
+    return _auth_for_profile(profile)
+
+
+async def open_target(
+    device: Device, *, timeout: float = 2.0, retries: int = 0
+) -> tuple[Any, Any, Any]:
     """Open one SNMP transport target and return ``(engine, auth, target)``."""
     profile = device.credential_profile
     if profile is None:
@@ -141,7 +157,9 @@ async def open_target(device: Device) -> tuple[Any, Any, Any]:
     engine = hlapi.SnmpEngine()
     try:
         target = await hlapi.UdpTransportTarget.create(
-            (str(device.mgmt_ip), profile.port), timeout=2, retries=0
+            (str(device.mgmt_ip), profile.port),
+            timeout=timeout,
+            retries=retries,
         )
         return engine, _auth_for_device(device), target
     except Exception:
@@ -152,6 +170,40 @@ async def open_target(device: Device) -> tuple[Any, Any, Any]:
 async def _open_target(device: Device) -> tuple[Any, Any, Any]:
     """Compatibility seam used by tests and callers that patch the opener."""
     return await open_target(device)
+
+
+async def probe_identity(
+    address: str, profile: CredentialProfile, *, timeout: float = 2.0
+) -> tuple[str | None, str | None]:
+    """Read sysObjectID and sysDescr for profile auto-detection."""
+    engine = hlapi.SnmpEngine()
+    try:
+        target = await hlapi.UdpTransportTarget.create(
+            (address, profile.port), timeout=timeout, retries=0
+        )
+        values = await snmp_get(
+            engine,
+            _auth_for_profile(profile),
+            target,
+            list(IDENTITY_OIDS.values()),
+        )
+    finally:
+        engine.close_dispatcher()
+    object_id = values.get(IDENTITY_OIDS["object_id"])
+    return (
+        numeric_oid(object_id),
+        text_value(values.get(IDENTITY_OIDS["description"])),
+    )
+
+
+def numeric_oid(value: Any) -> str | None:
+    """Render an OID numerically; prettyPrint may use MIB symbols."""
+    if value is None:
+        return None
+    components = getattr(value, "asTuple", None)
+    if callable(components):
+        return ".".join(str(part) for part in components())
+    return text_value(value)
 
 
 async def snmp_get(
@@ -226,6 +278,30 @@ def snmp_number(value: Any) -> float | None:
         return None
 
 
+def is_ram_storage(value: Any) -> bool:
+    """hrStorageType carries the storage-class OID; some agents send a bare 2."""
+    return (
+        str(value).strip().lstrip(".") == STORAGE_RAM_OID
+        or snmp_int(value) == 2
+    )
+
+
+def _decode_hex_text(rendered: str) -> str | None:
+    """Undo pysnmp's 0x form for octet strings that contain non-printables.
+
+    Agents such as the Windows SNMP service pad ifDescr with a trailing NUL,
+    which makes ``prettyPrint`` fall back to a hex dump.
+    """
+    if rendered[:2].lower() != "0x":
+        return None
+    try:
+        data = bytes.fromhex(rendered[2:]).rstrip(b"\x00")
+        text = data.decode("utf-8").strip()
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return text if text and text.isprintable() else None
+
+
 def text_value(value: Any) -> str | None:
     """Render an SNMP value as display text."""
     if value is None:
@@ -236,6 +312,9 @@ def text_value(value: Any) -> str | None:
     else:
         rendered = str(value)
     rendered = rendered.strip()
+    decoded = _decode_hex_text(rendered)
+    if decoded is not None:
+        rendered = decoded
     return rendered or None
 
 
@@ -441,7 +520,7 @@ async def poll_standard_health(
     memory_used = 0
     memory_found = False
     for index, raw_type in storage.get("type", {}).items():
-        if snmp_int(raw_type) != 2:
+        if not is_ram_storage(raw_type):
             continue
         units = snmp_int(storage.get("allocation_units", {}).get(index))
         size = snmp_int(storage.get("size", {}).get(index))

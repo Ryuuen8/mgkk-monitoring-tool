@@ -1,3 +1,4 @@
+from app.schemas.audit import AuditLogRead
 from app.schemas.common import Page
 from app.schemas.credentials import (
     CredentialProfileCreate,
@@ -20,6 +21,7 @@ from app.schemas.device_group import (
     GroupMembersUpdate,
 )
 from app.schemas.interface import (
+    BandwidthSummary,
     InterfaceMetrics,
     LinkSpeedOverrideUpdate,
     NetworkInterfaceRead,
@@ -30,9 +32,16 @@ from app.schemas.metrics import (
     DeviceStatusRead,
     MetricPoint,
 )
+from app.schemas.profiles import (
+    ProfileFileRead,
+    ProfileFileSummary,
+    ProfileFileUpdate,
+)
 from app.schemas.site import SiteCreate, SiteRead, SiteRef, SiteUpdate
 
 __all__ = [
+    "AuditLogRead",
+    "BandwidthSummary",
     "CredentialProfileCreate",
     "CredentialProfileRead",
     "CredentialProfileRef",
@@ -55,6 +64,9 @@ __all__ = [
     "MetricPoint",
     "NetworkInterfaceRead",
     "Page",
+    "ProfileFileRead",
+    "ProfileFileSummary",
+    "ProfileFileUpdate",
     "SiteCreate",
     "SiteRead",
     "SiteRef",

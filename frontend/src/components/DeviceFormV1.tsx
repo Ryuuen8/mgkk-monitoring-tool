@@ -2,13 +2,13 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   api,
+  changedDeviceFields,
   errorMessage,
   type CollectorV1,
   type CheckType,
   type CredentialProfile,
   type DeviceType,
   type DeviceV1Create,
-  type DeviceV1Update,
   type OsFamily,
   OS_FAMILIES,
   formatOsFamily,
@@ -33,6 +33,10 @@ function DeviceFormV1({ deviceId, onSaved, onCancel }: Props) {
   const [model, setModel] = useState("");
   const [osFamily, setOsFamily] = useState<OsFamily | "">("");
   const [osVersion, setOsVersion] = useState("");
+  const [serialNumber, setSerialNumber] = useState("");
+  const [profile, setProfile] = useState("");
+  const [pingCount, setPingCount] = useState("5");
+  const [pingTimeout, setPingTimeout] = useState("2");
   const [parentDeviceId, setParentDeviceId] = useState("");
   const [active, setActive] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -97,6 +101,10 @@ function DeviceFormV1({ deviceId, onSaved, onCancel }: Props) {
       setModel(device.model ?? "");
       setOsFamily(device.os_family ?? "");
       setOsVersion(device.os_version ?? "");
+      setSerialNumber(device.serial_number ?? "");
+      setProfile(device.profile ?? "");
+      setPingCount(String(device.ping_count));
+      setPingTimeout(String(device.ping_timeout_seconds));
       setParentDeviceId(device.parent_device_id ?? "");
       setActive(device.active);
     } else if (!deviceId && sitesQuery.data?.length && !siteId) {
@@ -123,15 +131,21 @@ function DeviceFormV1({ deviceId, onSaved, onCancel }: Props) {
       model: model.trim() || null,
       os_family: osFamily || null,
       os_version: osVersion.trim() || null,
+      serial_number: serialNumber.trim() || null,
+      profile: profile.trim() || null,
+      ping_count: Number(pingCount),
+      ping_timeout_seconds: Number(pingTimeout),
       parent_device_id: parentDeviceId || null,
       active,
     };
 
     try {
       if (deviceId) {
+        const current = deviceQuery.data;
+        if (!current) return;
         const response = await api.PATCH("/api/v1/devices/{device_id}", {
           params: { path: { device_id: deviceId } },
-          body: body satisfies DeviceV1Update,
+          body: changedDeviceFields(body, current),
         });
         if (response.error) {
           setError(errorMessage(response.error));
@@ -391,6 +405,52 @@ function DeviceFormV1({ deviceId, onSaved, onCancel }: Props) {
                 value={osVersion}
                 onChange={(event) => setOsVersion(event.target.value)}
                 maxLength={64}
+              />
+            </label>
+            <label>
+              Serial number <span className="muted">(optional)</span>
+              <input
+                value={serialNumber}
+                onChange={(event) => setSerialNumber(event.target.value)}
+                maxLength={120}
+                placeholder="FCW1234ABCD"
+              />
+            </label>
+            <label>
+              Monitoring profile <span className="muted">(optional)</span>
+              <input
+                value={profile}
+                onChange={(event) => setProfile(event.target.value)}
+                maxLength={64}
+                placeholder="cisco-iosxe"
+              />
+              <span className="muted">
+                Setting a profile pins it. Leave empty to let automatic
+                detection fill it in later.
+              </span>
+            </label>
+            <label>
+              Pings per check
+              <input
+                type="number"
+                required
+                min={1}
+                max={20}
+                step={1}
+                value={pingCount}
+                onChange={(event) => setPingCount(event.target.value)}
+              />
+            </label>
+            <label>
+              Check timeout (seconds)
+              <input
+                type="number"
+                required
+                min={0.1}
+                max={30}
+                step={0.1}
+                value={pingTimeout}
+                onChange={(event) => setPingTimeout(event.target.value)}
               />
             </label>
             <label className="checkbox-field">

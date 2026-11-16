@@ -1,6 +1,7 @@
 """Import every model here so Base.metadata (and Alembic) sees all tables."""
 
 from app.models.alerting import AlertEvent, MaintenanceWindow
+from app.models.audit import AuditLog
 from app.models.credentials import CredentialProfile, CredentialType
 from app.models.device import Device
 from app.models.device_group import DeviceGroup, device_group_members
@@ -19,6 +20,7 @@ from app.models.syslog import SyslogEvent
 
 __all__ = [
     "AlertEvent",
+    "AuditLog",
     "CollectorType",
     "CredentialProfile",
     "CredentialType",

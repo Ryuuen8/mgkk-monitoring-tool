@@ -10,10 +10,16 @@ import { CanvasRenderer } from "echarts/renderers";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   api,
+  autoBandwidthInterface,
   errorMessage,
   formatCollector,
   formatLatency,
+  formatMbps,
   formatOsFamily,
+  formatPercent,
+  peakUtilization,
+  showsPacketLoss,
+  type DeviceBandwidth,
   type DeviceMetricSeries,
   type DeviceV1Status,
   type InterfaceMetrics,
@@ -23,8 +29,10 @@ import { useLiveEvents } from "../hooks/useLiveEvents";
 
 type Props = {
   deviceId: string;
+  canManage: boolean;
   onBack: () => void;
   onEdit: (id: string) => void;
+  onCoverage: () => void;
 };
 
 echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer]);
@@ -35,22 +43,18 @@ const RANGE_OPTIONS = [
   { hours: 720, label: "30 days", step: 3600 },
 ] as const;
 
-function latest(series: InterfaceMetrics["in_bits_per_second"]): number | undefined {
-  return series.at(-1)?.value;
-}
-
 function statusLabel(value: number | null): string {
   if (value === 1) return "Up";
   if (value === 2) return "Down";
   return value == null ? "Unknown" : `Status ${value}`;
 }
 
-function formatRate(value: number | undefined): string {
-  return value == null ? "—" : `${(value / 1_000_000).toFixed(2)} Mbps`;
-}
-
 function formatSpeed(value: number | null): string {
-  return value == null ? "—" : `${value.toLocaleString()} Mbps`;
+  if (value == null) return "—";
+  if (value >= 1_000_000_000) {
+    return `${(value / 1_000_000_000).toFixed(2)} Gbps`;
+  }
+  return `${(value / 1_000_000).toFixed(0)} Mbps`;
 }
 
 function formatMemory(used: number | null, total: number | null): string {
@@ -58,14 +62,26 @@ function formatMemory(used: number | null, total: number | null): string {
   return `${((used / total) * 100).toFixed(0)}%`;
 }
 
-function DeviceDetailV1({ deviceId, onBack, onEdit }: Props) {
+function interfaceLabel(item: NetworkInterface): string {
+  return item.description ? `${item.name} · ${item.description}` : item.name;
+}
+
+function DeviceDetailV1({
+  deviceId,
+  canManage,
+  onBack,
+  onEdit,
+  onCoverage,
+}: Props) {
   const [rangeHours, setRangeHours] = useState<(typeof RANGE_OPTIONS)[number]["hours"]>(24);
   const [reachabilityRangeMinutes, setReachabilityRangeMinutes] = useState(1440);
   const [selectedInterfaceId, setSelectedInterfaceId] = useState<number | null>(null);
+  const [showInterfaces, setShowInterfaces] = useState(false);
   const [editingInterfaceId, setEditingInterfaceId] = useState<number | null>(null);
   const [speedOverride, setSpeedOverride] = useState("");
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savingSpeed, setSavingSpeed] = useState(false);
+  const bandwidthChartElement = useRef<HTMLDivElement>(null);
   const trafficChartElement = useRef<HTMLDivElement>(null);
   const errorChartElement = useRef<HTMLDivElement>(null);
   const reachabilityChartElement = useRef<HTMLDivElement>(null);
@@ -161,20 +177,58 @@ function DeviceDetailV1({ deviceId, onBack, onEdit }: Props) {
   });
 
   const interfaces = interfacesQuery.data ?? [];
-  const effectiveInterfaceId =
-    interfaces.some((item) => item.id === selectedInterfaceId)
-      ? selectedInterfaceId
-      : (interfaces[0]?.id ?? null);
   const range = RANGE_OPTIONS.find((option) => option.hours === rangeHours)!;
-  const interfaceMetricsQuery = useQuery({
-    queryKey: ["v1-device-interface-metrics", deviceId, rangeHours],
+  const summaryQuery = useQuery({
+    queryKey: ["v1-interface-summary", deviceId],
     enabled: interfaces.length > 0,
     queryFn: async () => {
       const response = await api.GET(
-        "/api/v1/devices/{device_id}/interfaces/metrics",
+        "/api/v1/devices/{device_id}/interfaces/summary",
+        { params: { path: { device_id: deviceId } } },
+      );
+      if (response.error) throw new Error(errorMessage(response.error));
+      return response.data;
+    },
+    refetchInterval: 30_000,
+  });
+  const summaryById = new Map(
+    (summaryQuery.data ?? []).map((item) => [item.interface_id, item]),
+  );
+  const interfaceTraffic = new Map(
+    (summaryQuery.data ?? []).map((item) => [
+      item.interface_id,
+      (item.current_in_bits_per_second ?? 0) +
+        (item.current_out_bits_per_second ?? 0),
+    ]),
+  );
+  const effectiveInterfaceId =
+    interfaces.some((item) => item.id === selectedInterfaceId)
+      ? selectedInterfaceId
+      : (autoBandwidthInterface(interfaces, interfaceTraffic)?.id ?? null);
+  const selectedInterface = interfaces.find(
+    (item) => item.id === effectiveInterfaceId,
+  );
+  const selectedSummary =
+    effectiveInterfaceId == null
+      ? undefined
+      : summaryById.get(effectiveInterfaceId);
+  const linkMetricsQuery = useQuery<InterfaceMetrics>({
+    queryKey: [
+      "v1-interface-metrics",
+      deviceId,
+      effectiveInterfaceId,
+      rangeHours,
+    ],
+    enabled: effectiveInterfaceId != null,
+    queryFn: async () => {
+      const response = await api.GET(
+        "/api/v1/devices/{device_id}/interfaces/{interface_id}/metrics",
         {
           params: {
-            path: { device_id: deviceId },
+            path: {
+              device_id: deviceId,
+              interface_id: effectiveInterfaceId!,
+            },
             query: { range_hours: range.hours, step_seconds: range.step },
           },
         },
@@ -184,16 +238,22 @@ function DeviceDetailV1({ deviceId, onBack, onEdit }: Props) {
     },
     refetchInterval: 60_000,
   });
-  const interfaceMetrics = new Map(
-    (interfaceMetricsQuery.data ?? []).map((item) => [item.interface_id, item]),
-  );
-  const selectedInterface = interfaces.find(
-    (item) => item.id === effectiveInterfaceId,
-  );
-  const selectedMetrics =
-    effectiveInterfaceId == null
-      ? undefined
-      : interfaceMetrics.get(effectiveInterfaceId);
+  const selectedMetrics = linkMetricsQuery.data;
+  const bandwidthQuery = useQuery<DeviceBandwidth>({
+    queryKey: ["v1-device-bandwidth", deviceId, rangeHours],
+    queryFn: async () => {
+      const response = await api.GET("/api/v1/devices/{device_id}/bandwidth", {
+        params: {
+          path: { device_id: deviceId },
+          query: { range_hours: range.hours, step_seconds: range.step },
+        },
+      });
+      if (response.error) throw new Error(errorMessage(response.error));
+      return response.data;
+    },
+    refetchInterval: 60_000,
+  });
+  const showLoss = showsPacketLoss(deviceQuery.data?.check_type);
 
   useEffect(() => {
     const element = reachabilityChartElement.current;
@@ -221,15 +281,19 @@ function DeviceDetailV1({ deviceId, onBack, onEdit }: Props) {
           axisLabel: { color: "#84919c" },
           splitLine: { lineStyle: { color: "#28323c" } },
         },
-        {
-          type: "value",
-          name: "Packet loss (%)",
-          min: 0,
-          max: 100,
-          nameTextStyle: { color: "#9aa7b2" },
-          axisLabel: { color: "#84919c" },
-          splitLine: { show: false },
-        },
+        ...(showLoss
+          ? [
+              {
+                type: "value" as const,
+                name: "Packet loss (%)",
+                min: 0,
+                max: 100,
+                nameTextStyle: { color: "#9aa7b2" },
+                axisLabel: { color: "#84919c" },
+                splitLine: { show: false },
+              },
+            ]
+          : []),
       ],
       series: [
         {
@@ -240,17 +304,21 @@ function DeviceDetailV1({ deviceId, onBack, onEdit }: Props) {
           yAxisIndex: 0,
           data: metrics.latency.map((point) => [point.t * 1000, point.value]),
         },
-        {
-          name: "Packet loss",
-          type: "line",
-          showSymbol: false,
-          step: "middle",
-          yAxisIndex: 1,
-          data: metrics.packet_loss_percent.map((point) => [
-            point.t * 1000,
-            point.value,
-          ]),
-        },
+        ...(showLoss
+          ? [
+              {
+                name: "Packet loss",
+                type: "line" as const,
+                showSymbol: false,
+                step: "middle" as const,
+                yAxisIndex: 1,
+                data: metrics.packet_loss_percent.map((point) => [
+                  point.t * 1000,
+                  point.value,
+                ]),
+              },
+            ]
+          : []),
       ],
     });
     const resize = () => chart.resize();
@@ -259,7 +327,67 @@ function DeviceDetailV1({ deviceId, onBack, onEdit }: Props) {
       window.removeEventListener("resize", resize);
       chart.dispose();
     };
-  }, [metricsQuery.data]);
+  }, [metricsQuery.data, showLoss]);
+
+  useEffect(() => {
+    const element = bandwidthChartElement.current;
+    const bandwidth = bandwidthQuery.data;
+    if (!element || !bandwidth) return;
+    const chart = echarts.init(element);
+    chart.setOption({
+      backgroundColor: "transparent",
+      color: ["#68d2ad", "#e7aa64", "#70a9e8", "#ce7f91"],
+      animation: false,
+      grid: { left: 64, right: 64, top: 42, bottom: 36 },
+      legend: { top: 4, textStyle: { color: "#9aa7b2" } },
+      tooltip: { trigger: "axis", axisPointer: { type: "cross" } },
+      xAxis: {
+        type: "time",
+        axisLabel: { color: "#84919c" },
+        axisLine: { lineStyle: { color: "#35414c" } },
+        splitLine: { show: false },
+      },
+      yAxis: [
+        {
+          type: "value",
+          name: "Mbps",
+          nameTextStyle: { color: "#9aa7b2" },
+          axisLabel: { color: "#84919c" },
+          splitLine: { lineStyle: { color: "#28323c" } },
+        },
+        {
+          type: "value",
+          name: "Utilization %",
+          min: 0,
+          nameTextStyle: { color: "#9aa7b2" },
+          axisLabel: { color: "#84919c" },
+          splitLine: { show: false },
+        },
+      ],
+      series: [
+        ["Inbound", bandwidth.in_bits_per_second, 0],
+        ["Outbound", bandwidth.out_bits_per_second, 0],
+        ["Inbound utilization", bandwidth.in_utilization_percent, 1],
+        ["Outbound utilization", bandwidth.out_utilization_percent, 1],
+      ].map(([name, points, axis]) => ({
+        name,
+        type: "line",
+        showSymbol: false,
+        smooth: false,
+        yAxisIndex: axis as number,
+        data: (points as DeviceBandwidth["in_bits_per_second"]).map((point) => [
+          point.t * 1000,
+          axis === 0 ? point.value / 1_000_000 : point.value,
+        ]),
+      })),
+    });
+    const resize = () => chart.resize();
+    window.addEventListener("resize", resize);
+    return () => {
+      window.removeEventListener("resize", resize);
+      chart.dispose();
+    };
+  }, [bandwidthQuery.data]);
 
   useEffect(() => {
     const element = trafficChartElement.current;
@@ -401,8 +529,8 @@ function DeviceDetailV1({ deviceId, onBack, onEdit }: Props) {
             path: { device_id: deviceId, interface_id: item.id },
           },
           body: {
-            link_speed_override_mbps: speedOverride
-              ? Number(speedOverride)
+            speed_override_bps: speedOverride
+              ? Number(speedOverride) * 1_000_000
               : null,
           },
         },
@@ -425,25 +553,75 @@ function DeviceDetailV1({ deviceId, onBack, onEdit }: Props) {
     status?.up == null ? "unknown" : status.up ? "online" : "offline";
   const latestLatency = metricsQuery.data?.latency.at(-1)?.value;
   const latestLoss = metricsQuery.data?.packet_loss_percent.at(-1)?.value;
-  const liveIn = selectedMetrics && latest(selectedMetrics.in_bits_per_second);
-  const liveOut = selectedMetrics && latest(selectedMetrics.out_bits_per_second);
+  const bandwidthSummary = bandwidthQuery.data?.summary;
   const upCount = interfaces.filter((item) => item.oper_status === 1).length;
   const memoryUsage = device
     ? formatMemory(device.memory_used_bytes, device.memory_total_bytes)
     : "—";
+  const inErrors = interfaces.reduce(
+    (total, item) => total + (item.last_in_errors ?? 0) + (item.last_out_errors ?? 0),
+    0,
+  );
+  const crcErrors = interfaces.reduce(
+    (total, item) => total + (item.last_crc_errors ?? 0),
+    0,
+  );
+  const discards = interfaces.reduce(
+    (total, item) =>
+      total + (item.last_in_discards ?? 0) + (item.last_out_discards ?? 0),
+    0,
+  );
+  const totalSpeed = interfaces.reduce(
+    (total, item) => total + (item.speed_override_bps ?? item.speed_bps ?? 0),
+    0,
+  );
+  const peakPortUtilization = peakUtilization(summaryQuery.data ?? []);
+  const hardwareHealth =
+    device?.fans_ok == null && device?.power_supplies_ok == null
+      ? "—"
+      : device.fans_ok === false || device.power_supplies_ok === false
+        ? "Alert"
+        : "Normal";
   const healthTiles =
     device?.device_type === "switch"
       ? [
-          ["Interfaces up", `${upCount} / ${interfaces.length}`],
-          ["CPU", device.cpu_usage_percent == null ? "—" : `${device.cpu_usage_percent}%`],
-          ["Temperature", device.temperature_celsius == null ? "—" : `${device.temperature_celsius} °C`],
-          ["CRC/FCS errors", interfaces.reduce((total, item) => total + (item.last_crc_errors ?? 0), 0).toLocaleString()],
+          ["Ports up", `${upCount} / ${interfaces.length}`],
+          ["Peak port utilization", formatPercent(peakPortUtilization)],
+          ["Errors", inErrors.toLocaleString()],
+          ["CRC/FCS errors", crcErrors.toLocaleString()],
+          ["Discards", discards.toLocaleString()],
+          ["Port speed", totalSpeed > 0 ? formatSpeed(totalSpeed) : "—"],
+          ["Hardware health", hardwareHealth],
+          [
+            "Temperature",
+            device.temperature_celsius == null
+              ? "—"
+              : `${device.temperature_celsius} °C`,
+          ],
         ]
       : [
+          [
+            "Availability",
+            liveState === "online" ? "Up" : liveState === "offline" ? "Down" : "No data",
+          ],
           ["CPU", device?.cpu_usage_percent == null ? "—" : `${device.cpu_usage_percent}%`],
           ["Memory", memoryUsage],
-          ["Temperature", device?.temperature_celsius == null ? "—" : `${device.temperature_celsius} °C`],
-          ["Uptime", device?.uptime_seconds == null ? "—" : `${Math.floor(device.uptime_seconds / 86400)} days`],
+          [
+            "In / out",
+            `${formatMbps(bandwidthSummary?.current_in_bits_per_second)} / ${formatMbps(bandwidthSummary?.current_out_bits_per_second)}`,
+          ],
+          ["Interface utilization", formatPercent(peakPortUtilization)],
+          [showLoss ? "Packet loss" : "Latency", showLoss ? formatPercent(latestLoss) : formatLatency(latestLatency)],
+          [
+            "Errors / discards",
+            `${inErrors.toLocaleString()} / ${discards.toLocaleString()}`,
+          ],
+          [
+            "Temperature",
+            device?.temperature_celsius == null
+              ? "—"
+              : `${device.temperature_celsius} °C`,
+          ],
         ];
   healthTiles.push(
     [
@@ -503,9 +681,14 @@ function DeviceDetailV1({ deviceId, onBack, onEdit }: Props) {
         </div>
         <div className="detail-actions">
           <button className="button" onClick={onBack}>Back</button>
-          <button className="button button-primary" onClick={() => onEdit(device.id)}>
-            Edit device
-          </button>
+          {canManage && (
+            <button
+              className="button button-primary"
+              onClick={() => onEdit(device.id)}
+            >
+              Edit device
+            </button>
+          )}
         </div>
       </div>
 
@@ -523,9 +706,40 @@ function DeviceDetailV1({ deviceId, onBack, onEdit }: Props) {
           </span>
         </article>
         <article className="service-card detail-card">
-          <span className="detail-label">Latency / loss</span>
+          <span className="detail-label">
+            {showLoss ? "Latency / loss" : "Latency"}
+          </span>
           <span className="mono">
-            {formatLatency(latestLatency)} · {latestLoss == null ? "—" : `${latestLoss.toFixed(1)}%`}
+            {formatLatency(latestLatency)}
+            {showLoss &&
+              ` · ${latestLoss == null ? "—" : `${latestLoss.toFixed(1)}%`}`}
+          </span>
+        </article>
+        <article className="service-card detail-card">
+          <span className="detail-label">Vendor / model</span>
+          <span className="mono">
+            {[device.vendor, device.model].filter(Boolean).join(" · ") || "—"}
+          </span>
+        </article>
+        <article className="service-card detail-card">
+          <span className="detail-label">Serial / software</span>
+          <span className="mono">
+            {[device.serial_number, device.os_version]
+              .filter(Boolean)
+              .join(" · ") || "—"}
+          </span>
+        </article>
+        <article className="service-card detail-card">
+          <span className="detail-label">Monitoring profile</span>
+          <span className="mono">
+            {device.profile ?? (device.basic_metrics_only ? "None (basic metrics only)" : "None")}
+            {device.profile_pinned ? " (pinned)" : ""}
+          </span>
+        </article>
+        <article className="service-card detail-card">
+          <span className="detail-label">Check settings</span>
+          <span className="mono">
+            {device.ping_count} pings / {device.ping_timeout_seconds}s
           </span>
         </article>
         {device.device_type !== "switch" && (
@@ -538,15 +752,30 @@ function DeviceDetailV1({ deviceId, onBack, onEdit }: Props) {
         )}
       </div>
 
+      {device.basic_metrics_only && (
+        <p className="banner banner-warning" role="status">
+          Basic metrics only — no monitoring profile matched this device, so
+          only standard interface counters are collected.{" "}
+          <button className="link-button" onClick={onCoverage}>
+            View profile coverage
+          </button>
+        </p>
+      )}
       {interfacesQuery.error && (
         <p className="banner banner-error">
           Interfaces unavailable: {errorMessage(interfacesQuery.error)}
         </p>
       )}
+      {summaryQuery.error && (
+        <p className="banner banner-error">
+          Interface rates unavailable: {errorMessage(summaryQuery.error)}
+        </p>
+      )}
+
       <div className="section-heading chart-heading">
-        <h2>Interfaces</h2>
+        <h2>Device bandwidth</h2>
         <label className="range-picker">
-          History
+          Range
           <select
             value={rangeHours}
             onChange={(event) =>
@@ -559,12 +788,69 @@ function DeviceDetailV1({ deviceId, onBack, onEdit }: Props) {
           </select>
         </label>
       </div>
+      {bandwidthQuery.error ? (
+        <p className="banner banner-error">
+          Device bandwidth unavailable: {errorMessage(bandwidthQuery.error)}
+        </p>
+      ) : bandwidthQuery.isPending ? (
+        <p className="muted">Loading device bandwidth…</p>
+      ) : (
+        <>
+          <p className="muted">
+            Current: {formatMbps(bandwidthSummary?.current_in_bits_per_second)} in
+            / {formatMbps(bandwidthSummary?.current_out_bits_per_second)} out ·
+            Peak: {formatMbps(bandwidthSummary?.peak_in_bits_per_second)} in
+            / {formatMbps(bandwidthSummary?.peak_out_bits_per_second)} out ·
+            Peak port utilization {formatPercent(peakPortUtilization)}
+          </p>
+          <div
+            className="echarts-container"
+            ref={bandwidthChartElement}
+            role="img"
+            aria-label={`${device.name} aggregate bandwidth and utilization`}
+          />
+        </>
+      )}
+
+      <div className="section-heading chart-heading">
+        <h2>Interfaces</h2>
+        <div className="interface-controls">
+          {interfaces.length > 0 && (
+            <button
+              className="button button-small"
+              aria-expanded={showInterfaces}
+              onClick={() => setShowInterfaces((value) => !value)}
+            >
+              {showInterfaces
+                ? "Hide interfaces"
+                : `Show all interfaces (${interfaces.length})`}
+            </button>
+          )}
+          {interfaces.length > 0 && (
+            <label className="range-picker">
+              Bandwidth interface
+              <select
+                value={effectiveInterfaceId ?? ""}
+                onChange={(event) =>
+                  setSelectedInterfaceId(Number(event.target.value))
+                }
+              >
+                {interfaces.map((item) => (
+                  <option value={item.id} key={item.id}>
+                    {interfaceLabel(item)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+      </div>
       {saveError && <p className="banner banner-error">{saveError}</p>}
       {interfacesQuery.isPending ? (
         <p className="muted">Loading interfaces…</p>
       ) : interfaces.length === 0 ? (
         <p className="muted">No interfaces have been collected yet.</p>
-      ) : (
+      ) : showInterfaces ? (
         <div className="table-wrap">
         <table className="device-table interface-table">
             <thead>
@@ -579,12 +865,8 @@ function DeviceDetailV1({ deviceId, onBack, onEdit }: Props) {
             </thead>
             <tbody>
               {interfaces.map((item) => {
-                const metrics = interfaceMetrics.get(item.id);
-                const inRate = metrics && latest(metrics.in_bits_per_second);
-                const outRate = metrics && latest(metrics.out_bits_per_second);
-                const inUtil = metrics && latest(metrics.in_utilization_percent);
-                const outUtil = metrics && latest(metrics.out_utilization_percent);
-                const speed = item.link_speed_override_mbps ?? item.link_speed_mbps;
+                const summary = summaryById.get(item.id);
+                const speed = item.speed_override_bps ?? item.speed_bps;
                 return (
                   <tr
                     key={item.id}
@@ -598,7 +880,9 @@ function DeviceDetailV1({ deviceId, onBack, onEdit }: Props) {
                       >
                         {item.name}
                       </button>
-                      {item.alias && <small className="muted">{item.alias}</small>}
+                      {item.description && (
+                        <small className="muted">{item.description}</small>
+                      )}
                     </td>
                     <td>{statusLabel(item.admin_status)} / {statusLabel(item.oper_status)}</td>
                     <td>
@@ -609,7 +893,11 @@ function DeviceDetailV1({ deviceId, onBack, onEdit }: Props) {
                             type="number"
                             min="1"
                             value={speedOverride}
-                            placeholder={String(item.link_speed_mbps ?? "")}
+                            placeholder={
+                              item.speed_bps == null
+                                ? ""
+                                : String(Math.round(item.speed_bps / 1_000_000))
+                            }
                             onChange={(event) => setSpeedOverride(event.target.value)}
                           />
                           <button
@@ -627,26 +915,30 @@ function DeviceDetailV1({ deviceId, onBack, onEdit }: Props) {
                             Cancel
                           </button>
                         </div>
-                      ) : (
+                      ) : canManage ? (
                         <button
                           className="interface-select"
                           title="Edit manual speed override"
                           onClick={(event) => {
                             event.stopPropagation();
                             setSpeedOverride(
-                              item.link_speed_override_mbps == null
+                              item.speed_override_bps == null
                                 ? ""
-                                : String(item.link_speed_override_mbps),
+                                : String(
+                                    Math.round(item.speed_override_bps / 1_000_000),
+                                  ),
                             );
                             setEditingInterfaceId(item.id);
                           }}
                         >
                           {formatSpeed(speed)} <small>edit</small>
                         </button>
+                      ) : (
+                        <span>{formatSpeed(speed)}</span>
                       )}
                     </td>
-                    <td>{formatRate(inRate)} / {formatRate(outRate)}</td>
-                    <td>{inUtil == null ? "—" : `${inUtil.toFixed(1)}%`} / {outUtil == null ? "—" : `${outUtil.toFixed(1)}%`}</td>
+                    <td>{formatMbps(summary?.current_in_bits_per_second)} / {formatMbps(summary?.current_out_bits_per_second)}</td>
+                    <td>{formatPercent(summary?.in_utilization_percent)} / {formatPercent(summary?.out_utilization_percent)}</td>
                     <td>
                       {item.last_in_errors ?? 0} / {item.last_out_errors ?? 0} ·{" "}
                       {item.last_crc_errors ?? 0} · {item.last_in_discards ?? 0} / {item.last_out_discards ?? 0}
@@ -657,19 +949,27 @@ function DeviceDetailV1({ deviceId, onBack, onEdit }: Props) {
             </tbody>
           </table>
         </div>
-      )}
+      ) : null}
 
       {selectedInterface && (
         <>
           <div className="section-heading chart-heading">
-            <h2>Bandwidth · {selectedInterface.name}</h2>
+            <h2>
+              Bandwidth ·{" "}
+              {selectedInterface.description ?? selectedInterface.name}
+            </h2>
             <span className="muted">
-              Current: {formatRate(liveIn)} in / {formatRate(liveOut)} out
+              Range: {range.label} · Current:{" "}
+              {formatMbps(selectedSummary?.current_in_bits_per_second)} in /{" "}
+              {formatMbps(selectedSummary?.current_out_bits_per_second)} out ·
+              Peak:{" "}
+              {formatMbps(selectedMetrics?.summary.peak_in_bits_per_second)} in /{" "}
+              {formatMbps(selectedMetrics?.summary.peak_out_bits_per_second)} out
             </span>
           </div>
-          {interfaceMetricsQuery.error && (
+          {linkMetricsQuery.error && (
             <p className="banner banner-error">
-              Interface metrics unavailable: {errorMessage(interfaceMetricsQuery.error)}
+              Interface metrics unavailable: {errorMessage(linkMetricsQuery.error)}
             </p>
           )}
           {selectedMetrics ? (
@@ -728,7 +1028,7 @@ function DeviceDetailV1({ deviceId, onBack, onEdit }: Props) {
       <p className="muted v1-device-meta">
         Role: {device.device_type} · OS: {formatOsFamily(device.os_family)} · MAC:{" "}
         {device.mac_address ?? "Not recorded"} · Parent:{" "}
-        {device.parent_device_id ?? "None"} ·{" "}
+        {device.parent_name ?? "None"} ·{" "}
         {device.active ? "Polling enabled" : "Polling paused"}
       </p>
     </section>

@@ -10,12 +10,17 @@ cp "$template" "$target"
 for name in \
     SMTP_SMARTHOST SMTP_USERNAME SMTP_PASSWORD SMTP_REQUIRE_TLS \
     ALERT_EMAIL_FROM ALERT_EMAIL_TO \
-    SLACK_WEBHOOK_URL SLACK_CHANNEL ALERT_WEBHOOK_URL
+    TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID ALERT_WEBHOOK_URL \
+    ALERT_WEBHOOK_TOKEN
 do
     value=$(printenv "$name" || true)
     escaped=$(printf '%s' "$value" | sed -e 's/[\\&|]/\\&/g')
     sed -i "s|\${$name}|$escaped|g" "$target"
 done
+
+if [ "${ALERTMANAGER_CHECK_CONFIG:-0}" = "1" ]; then
+    exec /bin/amtool check-config "$target"
+fi
 
 exec /bin/alertmanager \
     --config.file="$target" \

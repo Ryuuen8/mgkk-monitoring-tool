@@ -1,9 +1,13 @@
+import asyncio
+import socket
 from uuid import UUID
 
 import pytest
 from app.models import Device, DeviceNeighbor, NetworkInterface
+from app.services import prometheus
 from cryptography.fernet import Fernet
 from httpx import AsyncClient
+from pysnmp.hlapi.v3arch import asyncio as hlapi
 from sqlalchemy import select
 
 
@@ -77,6 +81,112 @@ async def test_v1_site_group_and_device_crud(client: AsyncClient):
 
     assert (await client.get(f"/api/v1/groups/{group_id}")).status_code == 200
     assert (await client.delete(f"/api/v1/groups/{group_id}")).status_code == 204
+
+
+async def test_v1_device_inventory_fields_round_trip(client: AsyncClient):
+    site = await create_site(client)
+    parent = await create_device(client, site["id"], name="core")
+    device = await create_device(
+        client,
+        site["id"],
+        name="edge",
+        vendor="cisco",
+        model="C9300-48P",
+        os_family="iosxe",
+        os_version="17.09.04a",
+        serial_number="FCW1234ABCD",
+        profile="cisco-iosxe",
+        ping_count=7,
+        ping_timeout_seconds=1.5,
+        parent_device_id=parent["id"],
+    )
+
+    assert device["vendor"] == "cisco"
+    assert device["model"] == "C9300-48P"
+    assert device["os_family"] == "iosxe"
+    assert device["os_version"] == "17.09.04a"
+    assert device["serial_number"] == "FCW1234ABCD"
+    assert device["profile"] == "cisco-iosxe"
+    assert device["profile_pinned"] is True
+    assert device["ping_count"] == 7
+    assert device["ping_timeout_seconds"] == 1.5
+    assert device["parent_device_id"] == parent["id"]
+    assert device["parent_name"] == "core"
+
+    fetched = await client.get(f"/api/v1/devices/{device['id']}")
+    assert fetched.status_code == 200
+    assert fetched.json()["serial_number"] == "FCW1234ABCD"
+
+
+async def test_v1_device_defaults_for_profile_and_ping(client: AsyncClient):
+    site = await create_site(client)
+    device = await create_device(client, site["id"])
+
+    assert device["profile"] is None
+    assert device["profile_pinned"] is False
+    assert device["ping_count"] == 5
+    assert device["ping_timeout_seconds"] == 2.0
+    assert device["serial_number"] is None
+
+
+async def test_v1_profile_override_is_pinned_and_can_be_cleared(
+    client: AsyncClient,
+):
+    site = await create_site(client)
+    device = await create_device(client, site["id"])
+
+    assigned = await client.patch(
+        f"/api/v1/devices/{device['id']}",
+        json={"profile": "  cisco-nxos  "},
+    )
+    assert assigned.status_code == 200
+    assert assigned.json()["profile"] == "cisco-nxos"
+    assert assigned.json()["profile_pinned"] is True
+
+    cleared = await client.patch(
+        f"/api/v1/devices/{device['id']}", json={"profile": "   "}
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["profile"] is None
+    assert cleared.json()["profile_pinned"] is False
+
+
+async def test_v1_rejects_out_of_range_ping_settings(client: AsyncClient):
+    site = await create_site(client)
+    for field, value in (
+        ("ping_count", 0),
+        ("ping_count", 21),
+        ("ping_timeout_seconds", 0),
+        ("ping_timeout_seconds", 31),
+    ):
+        response = await client.post(
+            "/api/v1/devices",
+            json={
+                "site_id": site["id"],
+                "name": f"bad-{field}-{value}",
+                "ip_address": "192.0.2.30",
+                field: value,
+            },
+        )
+        assert response.status_code == 422, response.text
+
+
+async def test_v1_rejects_null_ping_settings(client: AsyncClient):
+    site = await create_site(client)
+    device = await create_device(
+        client, site["id"], ping_count=9, ping_timeout_seconds=1.5
+    )
+
+    for field in ("ping_count", "ping_timeout_seconds"):
+        response = await client.patch(
+            f"/api/v1/devices/{device['id']}", json={field: None}
+        )
+        assert response.status_code == 422, response.text
+        assert "may not be null" in response.json()["detail"]
+
+    fetched = await client.get(f"/api/v1/devices/{device['id']}")
+    assert fetched.json()["ping_count"] == 9
+    assert fetched.json()["ping_timeout_seconds"] == 1.5
 
 
 async def test_v1_mac_is_unique_while_ip_remains_mutable(client: AsyncClient):
@@ -289,10 +399,10 @@ async def test_v1_interface_list_override_and_metrics(
         device_id=device.id,
         if_index=2,
         name="eth0",
-        alias="uplink",
+        description="uplink",
         admin_status=1,
         oper_status=1,
-        link_speed_mbps=0,
+        speed_bps=0,
     )
     session.add(interface)
     await session.commit()
@@ -304,10 +414,19 @@ async def test_v1_interface_list_override_and_metrics(
 
     updated = await client.patch(
         f"/api/v1/devices/{device_payload['id']}/interfaces/{interface_id}",
-        json={"link_speed_override_mbps": 2500},
+        json={"speed_override_bps": 2_500_000_000},
     )
     assert updated.status_code == 200
-    assert updated.json()["link_speed_override_mbps"] == 2500
+    assert updated.json()["speed_override_bps"] == 2_500_000_000
+
+    async def fake_query(expression: str):
+        if expression.startswith("max_over_time"):
+            return [{"value": [1000, "9.5"]}]
+        if "utilization" in expression:
+            return [{"value": [1000, "25"]}]
+        return [{"value": [1000, "1.5"]}]
+
+    monkeypatch.setattr("app.api.routes.v1.prometheus.query", fake_query)
 
     expressions: list[str] = []
 
@@ -322,12 +441,16 @@ async def test_v1_interface_list_override_and_metrics(
         f"/api/v1/devices/{device_payload['id']}/interfaces/{interface_id}/metrics",
         params={"range_hours": 168, "step_seconds": 1800},
     )
-    assert metrics.status_code == 200
+    assert metrics.status_code == 200, metrics.text
     body = metrics.json()
     assert body["range_seconds"] == 168 * 3600
     assert body["in_bits_per_second"][0]["value"] == 0.5
     assert body["out_utilization_percent"][0]["value"] == 0.5
-    assert len(expressions) == 11
+    assert body["summary"]["current_in_bits_per_second"] == 1.5
+    assert body["summary"]["peak_in_bits_per_second"] == 9.5
+    assert body["summary"]["current_in_utilization_percent"] == 25
+    assert "in_utilization" not in body
+    assert len(expressions) == 9
     assert all('device="v1-router"' in expression for expression in expressions)
     assert all('interface="eth0"' in expression for expression in expressions)
 
@@ -337,29 +460,118 @@ async def test_v1_interface_list_override_and_metrics(
     )
     assert invalid_range.status_code == 422
 
-    async def fake_device_query_range(
-        expression: str, *, start, end, step_seconds
-    ):
-        return [
-            {
-                "metric": {"interface": "eth0"},
-                "values": [[1000, "2.5"]],
-            }
-        ]
+    async def fake_summary_query(expression: str):
+        return [{"metric": {"interface": "eth0"}, "value": [1000, "2.5"]}]
 
     monkeypatch.setattr(
-        "app.api.routes.v1.prometheus.query_range", fake_device_query_range
+        "app.api.routes.v1.prometheus.query", fake_summary_query
     )
-    all_metrics = await client.get(
-        f"/api/v1/devices/{device_payload['id']}/interfaces/metrics",
+    summary = await client.get(
+        f"/api/v1/devices/{device_payload['id']}/interfaces/summary"
+    )
+    assert summary.status_code == 200
+    assert summary.json() == [
+        {
+            "interface_id": interface_id,
+            "interface_name": "eth0",
+            "current_in_bits_per_second": 2.5,
+            "current_out_bits_per_second": 2.5,
+            "in_utilization_percent": 2.5,
+            "out_utilization_percent": 2.5,
+        }
+    ]
+
+    async def fake_bandwidth_range(expression: str, *, start, end, step_seconds):
+        return [{"values": [[1000, "2.5"]]}]
+
+    monkeypatch.setattr(
+        "app.api.routes.v1.prometheus.query_range", fake_bandwidth_range
+    )
+
+    async def fake_bandwidth_query(expression: str):
+        return [{"value": [1000, "12.5"]}]
+
+    monkeypatch.setattr(
+        "app.api.routes.v1.prometheus.query", fake_bandwidth_query
+    )
+    bandwidth = await client.get(
+        f"/api/v1/devices/{device_payload['id']}/bandwidth",
         params={"range_hours": 24, "step_seconds": 300},
     )
-    assert all_metrics.status_code == 200
-    assert len(all_metrics.json()) == 1
-    assert all_metrics.json()[0]["interface_id"] == interface_id
-    assert all_metrics.json()[0]["in_bits_per_second"] == [
-        {"t": 1000.0, "value": 2.5}
-    ]
+    assert bandwidth.status_code == 200
+    device_body = bandwidth.json()
+    assert device_body["device_id"] == device_payload["id"]
+    assert device_body["range_seconds"] == 24 * 3600
+    assert device_body["in_bits_per_second"] == [{"t": 1000.0, "value": 2.5}]
+    assert device_body["summary"]["current_in_bits_per_second"] == 12.5
+    assert device_body["summary"]["peak_out_bits_per_second"] == 12.5
+
+
+async def test_v1_interface_override_can_be_cleared(
+    client: AsyncClient, session
+):
+    site = await create_site(client)
+    device_payload = await create_device(client, site["id"])
+    device = await session.scalar(
+        select(Device).where(Device.public_id == device_payload["id"])
+    )
+    assert device is not None
+    interface = NetworkInterface(
+        device_id=device.id,
+        if_index=1,
+        name="eth0",
+        speed_override_bps=1_000_000_000,
+    )
+    session.add(interface)
+    await session.commit()
+
+    cleared = await client.patch(
+        f"/api/v1/devices/{device_payload['id']}/interfaces/{interface.id}",
+        json={"speed_override_bps": None},
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["speed_override_bps"] is None
+
+    rejected = await client.patch(
+        f"/api/v1/devices/{device_payload['id']}/interfaces/{interface.id}",
+        json={"speed_override_bps": 0},
+    )
+    assert rejected.status_code == 422
+
+
+async def test_v1_bandwidth_returns_502_when_prometheus_fails(
+    client: AsyncClient, session, monkeypatch
+):
+    site = await create_site(client)
+    device_payload = await create_device(client, site["id"])
+    device = await session.scalar(
+        select(Device).where(Device.public_id == device_payload["id"])
+    )
+    assert device is not None
+    interface = NetworkInterface(device_id=device.id, if_index=1, name="eth0")
+    session.add(interface)
+    await session.commit()
+
+    async def failing_query(*_args, **_kwargs):
+        raise prometheus.PrometheusError("down")
+
+    monkeypatch.setattr("app.api.routes.v1.prometheus.query", failing_query)
+    monkeypatch.setattr(
+        "app.api.routes.v1.prometheus.query_range", failing_query
+    )
+
+    summary = await client.get(
+        f"/api/v1/devices/{device_payload['id']}/interfaces/summary"
+    )
+    assert summary.status_code == 502
+    device_bandwidth = await client.get(
+        f"/api/v1/devices/{device_payload['id']}/bandwidth"
+    )
+    assert device_bandwidth.status_code == 502
+    interface_metrics = await client.get(
+        f"/api/v1/devices/{device_payload['id']}/interfaces/{interface.id}/metrics"
+    )
+    assert interface_metrics.status_code == 502
 
 
 async def test_v1_rejects_missing_parent_and_self_parent(client: AsyncClient):
@@ -496,3 +708,160 @@ async def test_v1_device_neighbors_endpoint(client: AsyncClient, session):
         "/api/v1/devices/00000000-0000-0000-0000-000000000001/neighbors"
     )
     assert missing.status_code == 404
+
+
+async def _wait_for_identity(agent: object) -> None:
+    engine = hlapi.SnmpEngine()
+    try:
+        target = await hlapi.UdpTransportTarget.create(
+            (agent.host, agent.port), timeout=0.5, retries=0
+        )
+        for _ in range(20):
+            indication, error_status, _, _ = await hlapi.get_cmd(
+                engine,
+                hlapi.CommunityData(agent.community, mpModel=1),
+                target,
+                hlapi.ContextData(),
+                hlapi.ObjectType(hlapi.ObjectIdentity("1.3.6.1.2.1.1.2.0")),
+            )
+            if not indication and not error_status:
+                return
+            await asyncio.sleep(0.25)
+    finally:
+        engine.close_dispatcher()
+    raise AssertionError("snmpsim did not answer the identity probe")
+
+
+def _unused_udp_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+async def test_v1_auto_detects_profile_from_recorded_walk(
+    client: AsyncClient, snmpsim_agent, monkeypatch
+):
+    monkeypatch.setenv("CREDENTIAL_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    agent = snmpsim_agent("cisco-iosxe.snmprec")
+    await _wait_for_identity(agent)
+    site = await create_site(client)
+    credential = await client.post(
+        "/api/credential-profiles",
+        json={
+            "name": "Detected SNMP",
+            "credential_type": "snmp_v2c",
+            "secret": agent.community,
+            "port": agent.port,
+        },
+    )
+    assert credential.status_code == 201
+
+    device = await create_device(
+        client,
+        site["id"],
+        name="detected-edge",
+        ip_address=agent.host,
+        check_type="snmp",
+        credential_profile_id=credential.json()["id"],
+    )
+
+    assert device["profile"] == "cisco-iosxe"
+    assert device["profile_pinned"] is False
+    assert device["basic_metrics_only"] is False
+
+
+async def test_v1_unknown_snmp_device_falls_back_to_baseline(
+    client: AsyncClient, monkeypatch
+):
+    monkeypatch.setenv("CREDENTIAL_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("PROFILE_DETECTION_TIMEOUT_SECONDS", "0.1")
+    site = await create_site(client)
+    credential = await client.post(
+        "/api/credential-profiles",
+        json={
+            "name": "Unreachable SNMP",
+            "credential_type": "snmp_v2c",
+            "secret": "public",
+            "port": _unused_udp_port(),
+        },
+    )
+    assert credential.status_code == 201
+
+    device = await create_device(
+        client,
+        site["id"],
+        name="unknown-edge",
+        ip_address="127.0.0.1",
+        check_type="snmp",
+        credential_profile_id=credential.json()["id"],
+    )
+
+    assert device["profile"] == "generic-snmp"
+    assert device["profile_pinned"] is False
+    assert device["basic_metrics_only"] is True
+
+
+async def test_v1_profile_coverage_groups_devices(
+    client: AsyncClient, monkeypatch
+):
+    monkeypatch.setenv("CREDENTIAL_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    site = await create_site(client)
+    credential = await client.post(
+        "/api/credential-profiles",
+        json={
+            "name": "Coverage SNMP",
+            "credential_type": "snmp_v2c",
+            "secret": "public",
+        },
+    )
+    assert credential.status_code == 201
+    credential_id = credential.json()["id"]
+
+    ping_only = await create_device(client, site["id"], name="ping-only")
+    baseline = await create_device(
+        client,
+        site["id"],
+        name="baseline",
+        check_type="snmp",
+        credential_profile_id=credential_id,
+        profile="generic-snmp",
+    )
+    vendor = await create_device(
+        client,
+        site["id"],
+        name="vendor",
+        check_type="snmp",
+        credential_profile_id=credential_id,
+        profile="cisco-iosxe",
+    )
+    unknown = await create_device(
+        client,
+        site["id"],
+        name="unknown-vendor",
+        check_type="snmp",
+        credential_profile_id=credential_id,
+        profile="lab-vendor",
+    )
+
+    response = await client.get("/api/v1/profiles/coverage")
+
+    assert response.status_code == 200
+    body = response.json()
+    entries = {entry["name"]: entry for entry in body["profiles"]}
+    assert entries["generic-snmp"]["known"] is True
+    assert entries["generic-snmp"]["device_count"] == 1
+    assert entries["cisco-iosxe"]["known"] is True
+    assert entries["cisco-iosxe"]["device_count"] == 1
+    assert entries["lab-vendor"]["known"] is False
+    assert entries["lab-vendor"]["device_count"] == 1
+    assert [item["name"] for item in entries["lab-vendor"]["devices"]] == [
+        "unknown-vendor"
+    ]
+    assert [item["device_id"] for item in body["unassigned"]] == [
+        ping_only["id"]
+    ]
+    assert [item["device_id"] for item in body["basic_metrics_only"]] == [
+        baseline["id"]
+    ]
+    assert vendor["basic_metrics_only"] is False
+    assert unknown["basic_metrics_only"] is False

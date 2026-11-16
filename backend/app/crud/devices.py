@@ -94,9 +94,16 @@ async def get_groups_by_ids(
 
 
 async def create_device(
-    session: AsyncSession, payload: DeviceCreate, groups: list[DeviceGroup]
+    session: AsyncSession,
+    payload: DeviceCreate,
+    groups: list[DeviceGroup],
+    *,
+    basic_metrics_only: bool = False,
 ) -> Device:
-    device = Device(**payload.model_dump(exclude={"group_ids"}))
+    device = Device(
+        **payload.model_dump(exclude={"group_ids"}),
+        basic_metrics_only=basic_metrics_only,
+    )
     if groups:
         device.groups = groups
     session.add(device)

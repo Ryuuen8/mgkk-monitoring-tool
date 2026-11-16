@@ -101,7 +101,10 @@ async def test_health_poll_aggregates_host_resources_and_entity_sensors(monkeypa
     )
     tables = {
         collector._HOST_CPU_LOAD: {1: 20, 2: 40},
-        collector._HOST_STORAGE["type"]: {1: 2, 2: 4},
+        collector._HOST_STORAGE["type"]: {
+            1: "1.3.6.1.2.1.25.2.1.2",
+            2: 4,
+        },
         collector._HOST_STORAGE["allocation_units"]: {1: 4096, 2: 1},
         collector._HOST_STORAGE["size"]: {1: 100, 2: 50},
         collector._HOST_STORAGE["used"]: {1: 75, 2: 25},
@@ -137,3 +140,21 @@ async def test_fernet_secret_round_trip(monkeypatch):
 
 async def _resolved(value):
     return value
+
+
+def test_text_value_decodes_hex_octet_strings():
+    value = SimpleNamespace(
+        prettyPrint=lambda: (
+            "0x536f667477617265204c6f6f706261636b20496e74657266616365203100"
+        )
+    )
+
+    assert collector.text_value(value) == "Software Loopback Interface 1"
+
+
+def test_text_value_keeps_plain_text_and_binary_hex():
+    plain = SimpleNamespace(prettyPrint=lambda: "GigabitEthernet1/0/1")
+    binary = SimpleNamespace(prettyPrint=lambda: "0x00ff")
+
+    assert collector.text_value(plain) == "GigabitEthernet1/0/1"
+    assert collector.text_value(binary) == "0x00ff"

@@ -8,28 +8,36 @@ from starlette.middleware.base import RequestResponseEndpoint
 
 from app.api.routes import (
     alerts,
+    audit,
     credential_profiles,
     device_groups,
     devices,
+    profile_files,
     sites,
     v1,
 )
+from app.profiles import load_profiles
+from app.security import AuthenticationMiddleware
 from app.services.events import close_redis
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    load_profiles()
     yield
     await close_redis()
 
 
 app = FastAPI(title="MGKK Monitoring API", lifespan=lifespan)
+app.add_middleware(AuthenticationMiddleware)
 app.include_router(sites.router, prefix="/api")
 app.include_router(v1.router)
 app.include_router(alerts.router)
 app.include_router(device_groups.router, prefix="/api")
 app.include_router(credential_profiles.router, prefix="/api")
 app.include_router(devices.router, prefix="/api")
+app.include_router(audit.router)
+app.include_router(profile_files.router)
 
 http_requests_total = Counter(
     "http_requests_total",

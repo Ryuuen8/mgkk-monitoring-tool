@@ -25,6 +25,7 @@ class CredentialType(str, enum.Enum):
     ROUTEROS_API = "routeros_api"
     CISCO_RESTCONF = "cisco_restconf"
     CISCO_SSH = "cisco_ssh"
+    SSH = "ssh"
 
 
 class SnmpAuthProtocol(str, enum.Enum):
@@ -47,7 +48,8 @@ class CredentialProfile(TimestampMixin, Base):
             "(credential_type = 'snmp_v3' AND username IS NOT NULL AND "
             "auth_protocol IN ('sha', 'sha256') AND "
             "privacy_protocol IN ('none', 'aes128')) OR "
-            "(credential_type IN ('routeros_api', 'cisco_restconf', 'cisco_ssh') "
+            "(credential_type IN "
+            "('routeros_api', 'cisco_restconf', 'cisco_ssh', 'ssh') "
             "AND username IS NOT NULL AND "
             "auth_protocol IS NULL AND privacy_protocol IS NULL)",
             name="valid_username",
@@ -103,7 +105,10 @@ class CredentialProfile(TimestampMixin, Base):
         Boolean, default=True, server_default=text("true")
     )
 
-    devices: Mapped[list["Device"]] = relationship(back_populates="credential_profile")
+    devices: Mapped[list["Device"]] = relationship(
+        back_populates="credential_profile",
+        foreign_keys="Device.credential_profile_id",
+    )
 
     @property
     def privacy_secret_configured(self) -> bool:

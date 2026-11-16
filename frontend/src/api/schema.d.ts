@@ -41,6 +41,23 @@ export interface paths {
         patch: operations["update_site_api_sites__site_id__patch"];
         trace?: never;
     };
+    "/api/v1/profiles/coverage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Profile Coverage */
+        get: operations["profile_coverage_api_v1_profiles_coverage_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sites": {
         parameters: {
             query?: never;
@@ -220,15 +237,15 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/devices/{device_id}/interfaces/metrics": {
+    "/api/v1/devices/{device_id}/interfaces/summary": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Get Device Interfaces Metrics */
-        get: operations["get_device_interfaces_metrics_api_v1_devices__device_id__interfaces_metrics_get"];
+        /** List Device Interface Summary */
+        get: operations["list_device_interface_summary_api_v1_devices__device_id__interfaces_summary_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -252,6 +269,23 @@ export interface paths {
         head?: never;
         /** Update Device Interface */
         patch: operations["update_device_interface_api_v1_devices__device_id__interfaces__interface_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}/bandwidth": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Device Bandwidth */
+        get: operations["get_device_bandwidth_api_v1_devices__device_id__bandwidth_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/devices/{device_id}/interfaces/{interface_id}/metrics": {
@@ -685,6 +719,59 @@ export interface paths {
         patch: operations["update_device_api_devices__device_id__patch"];
         trace?: never;
     };
+    "/api/v1/audit-log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Audit Log */
+        get: operations["list_audit_log_api_v1_audit_log_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/profiles/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Profile Files */
+        get: operations["get_profile_files_api_v1_profiles_files_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/profiles/files/{filename}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Profile File */
+        get: operations["get_profile_file_api_v1_profiles_files__filename__get"];
+        /** Put Profile File */
+        put: operations["put_profile_file_api_v1_profiles_files__filename__put"];
+        post?: never;
+        /** Remove Profile File */
+        delete: operations["remove_profile_file_api_v1_profiles_files__filename__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/health": {
         parameters: {
             query?: never;
@@ -805,6 +892,52 @@ export interface components {
             /** Alerts */
             alerts?: components["schemas"]["AlertmanagerAlert"][];
         };
+        /** AuditLogRead */
+        AuditLogRead: {
+            /** Id */
+            id: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Actor Username */
+            actor_username: string;
+            /** Actor Role */
+            actor_role: string;
+            /** Action */
+            action: string;
+            /** Target Type */
+            target_type: string;
+            /** Target Id */
+            target_id: string | null;
+            /** Summary */
+            summary: string;
+            /** Details */
+            details: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * BandwidthRangeHours
+         * @enum {integer}
+         */
+        BandwidthRangeHours: 24 | 168 | 720;
+        /** BandwidthSummary */
+        BandwidthSummary: {
+            /** Current In Bits Per Second */
+            current_in_bits_per_second: number | null;
+            /** Current Out Bits Per Second */
+            current_out_bits_per_second: number | null;
+            /** Peak In Bits Per Second */
+            peak_in_bits_per_second: number | null;
+            /** Peak Out Bits Per Second */
+            peak_out_bits_per_second: number | null;
+            /** Current In Utilization Percent */
+            current_in_utilization_percent?: number | null;
+            /** Current Out Utilization Percent */
+            current_out_utilization_percent?: number | null;
+        };
         /**
          * CollectorType
          * @enum {string}
@@ -897,7 +1030,28 @@ export interface components {
          * CredentialType
          * @enum {string}
          */
-        CredentialType: "snmp_v2c" | "snmp_v3" | "routeros_api" | "cisco_restconf" | "cisco_ssh";
+        CredentialType: "snmp_v2c" | "snmp_v3" | "routeros_api" | "cisco_restconf" | "cisco_ssh" | "ssh";
+        /** DeviceBandwidth */
+        DeviceBandwidth: {
+            /**
+             * Device Id
+             * Format: uuid
+             */
+            device_id: string;
+            /** Range Seconds */
+            range_seconds: number;
+            /** Step Seconds */
+            step_seconds: number;
+            summary: components["schemas"]["BandwidthSummary"];
+            /** In Bits Per Second */
+            in_bits_per_second: components["schemas"]["MetricPoint"][];
+            /** Out Bits Per Second */
+            out_bits_per_second: components["schemas"]["MetricPoint"][];
+            /** In Utilization Percent */
+            in_utilization_percent: components["schemas"]["MetricPoint"][];
+            /** Out Utilization Percent */
+            out_utilization_percent: components["schemas"]["MetricPoint"][];
+        };
         /**
          * DeviceCheckType
          * @enum {string}
@@ -926,6 +1080,8 @@ export interface components {
             collector: components["schemas"]["CollectorType"];
             /** Credential Profile Id */
             credential_profile_id?: number | null;
+            /** Ssh Credential Profile Id */
+            ssh_credential_profile_id?: number | null;
             /** Vendor */
             vendor?: string | null;
             /** Model */
@@ -935,6 +1091,23 @@ export interface components {
             os_version?: string | null;
             /** Serial Number */
             serial_number?: string | null;
+            /** Profile */
+            profile?: string | null;
+            /**
+             * Profile Pinned
+             * @default false
+             */
+            profile_pinned: boolean;
+            /**
+             * Ping Count
+             * @default 5
+             */
+            ping_count: number;
+            /**
+             * Ping Timeout Seconds
+             * @default 2
+             */
+            ping_timeout_seconds: number;
             /** Parent Device Id */
             parent_device_id?: number | null;
             /**
@@ -992,6 +1165,8 @@ export interface components {
             collector: components["schemas"]["CollectorType"];
             /** Credential Profile Id */
             credential_profile_id?: number | null;
+            /** Ssh Credential Profile Id */
+            ssh_credential_profile_id?: number | null;
             /** Vendor */
             vendor?: string | null;
             /** Model */
@@ -1001,6 +1176,23 @@ export interface components {
             os_version?: string | null;
             /** Serial Number */
             serial_number?: string | null;
+            /** Profile */
+            profile?: string | null;
+            /**
+             * Profile Pinned
+             * @default false
+             */
+            profile_pinned: boolean;
+            /**
+             * Ping Count
+             * @default 5
+             */
+            ping_count: number;
+            /**
+             * Ping Timeout Seconds
+             * @default 2
+             */
+            ping_timeout_seconds: number;
             /** Parent Device Id */
             parent_device_id?: number | null;
             /**
@@ -1021,6 +1213,11 @@ export interface components {
             notes?: string | null;
             /** Id */
             id: number;
+            /**
+             * Basic Metrics Only
+             * @default false
+             */
+            basic_metrics_only: boolean;
             /** Last Seen At */
             last_seen_at?: string | null;
             /** Snmp System Name */
@@ -1182,6 +1379,8 @@ export interface components {
             collector: components["schemas"]["CollectorType"];
             /** Credential Profile Id */
             credential_profile_id?: number | null;
+            /** Ssh Credential Profile Id */
+            ssh_credential_profile_id?: number | null;
             /** Vendor */
             vendor?: string | null;
             /** Model */
@@ -1191,6 +1390,23 @@ export interface components {
             os_version?: string | null;
             /** Serial Number */
             serial_number?: string | null;
+            /** Profile */
+            profile?: string | null;
+            /**
+             * Profile Pinned
+             * @default false
+             */
+            profile_pinned: boolean;
+            /**
+             * Ping Count
+             * @default 5
+             */
+            ping_count: number;
+            /**
+             * Ping Timeout Seconds
+             * @default 2
+             */
+            ping_timeout_seconds: number;
             /** Parent Device Id */
             parent_device_id?: number | null;
             /**
@@ -1211,6 +1427,11 @@ export interface components {
             notes?: string | null;
             /** Id */
             id: number;
+            /**
+             * Basic Metrics Only
+             * @default false
+             */
+            basic_metrics_only: boolean;
             /** Last Seen At */
             last_seen_at?: string | null;
             /** Snmp System Name */
@@ -1297,6 +1518,8 @@ export interface components {
             collector?: components["schemas"]["CollectorType"] | null;
             /** Credential Profile Id */
             credential_profile_id?: number | null;
+            /** Ssh Credential Profile Id */
+            ssh_credential_profile_id?: number | null;
             /** Vendor */
             vendor?: string | null;
             /** Model */
@@ -1306,6 +1529,14 @@ export interface components {
             os_version?: string | null;
             /** Serial Number */
             serial_number?: string | null;
+            /** Profile */
+            profile?: string | null;
+            /** Profile Pinned */
+            profile_pinned?: boolean | null;
+            /** Ping Count */
+            ping_count?: number | null;
+            /** Ping Timeout Seconds */
+            ping_timeout_seconds?: number | null;
             /** Parent Device Id */
             parent_device_id?: number | null;
             /** Poll Interval Seconds */
@@ -1349,6 +1580,8 @@ export interface components {
             check_type: components["schemas"]["DeviceCheckType"];
             /** Credential Profile Id */
             credential_profile_id?: number | null;
+            /** Ssh Credential Profile Id */
+            ssh_credential_profile_id?: number | null;
             /** Vendor */
             vendor?: string | null;
             /** Model */
@@ -1356,6 +1589,20 @@ export interface components {
             os_family?: components["schemas"]["OsFamily"] | null;
             /** Os Version */
             os_version?: string | null;
+            /** Serial Number */
+            serial_number?: string | null;
+            /** Profile */
+            profile?: string | null;
+            /**
+             * Ping Count
+             * @default 5
+             */
+            ping_count: number;
+            /**
+             * Ping Timeout Seconds
+             * @default 2
+             */
+            ping_timeout_seconds: number;
             /** Parent Device Id */
             parent_device_id?: string | null;
             /**
@@ -1391,6 +1638,8 @@ export interface components {
             check_type: components["schemas"]["DeviceCheckType"];
             /** Credential Profile Id */
             credential_profile_id: number | null;
+            /** Ssh Credential Profile Id */
+            ssh_credential_profile_id: number | null;
             /** Vendor */
             vendor: string | null;
             /** Model */
@@ -1398,8 +1647,22 @@ export interface components {
             os_family: components["schemas"]["OsFamily"] | null;
             /** Os Version */
             os_version: string | null;
+            /** Serial Number */
+            serial_number: string | null;
+            /** Profile */
+            profile: string | null;
+            /** Profile Pinned */
+            profile_pinned: boolean;
+            /** Basic Metrics Only */
+            basic_metrics_only: boolean;
+            /** Ping Count */
+            ping_count: number;
+            /** Ping Timeout Seconds */
+            ping_timeout_seconds: number;
             /** Parent Device Id */
             parent_device_id: string | null;
+            /** Parent Name */
+            parent_name: string | null;
             /** Active */
             active: boolean;
             /** Cpu Usage Percent */
@@ -1477,6 +1740,8 @@ export interface components {
             check_type?: components["schemas"]["DeviceCheckType"] | null;
             /** Credential Profile Id */
             credential_profile_id?: number | null;
+            /** Ssh Credential Profile Id */
+            ssh_credential_profile_id?: number | null;
             /** Vendor */
             vendor?: string | null;
             /** Model */
@@ -1484,6 +1749,14 @@ export interface components {
             os_family?: components["schemas"]["OsFamily"] | null;
             /** Os Version */
             os_version?: string | null;
+            /** Serial Number */
+            serial_number?: string | null;
+            /** Profile */
+            profile?: string | null;
+            /** Ping Count */
+            ping_count?: number | null;
+            /** Ping Timeout Seconds */
+            ping_timeout_seconds?: number | null;
             /** Parent Device Id */
             parent_device_id?: string | null;
             /** Active */
@@ -1517,6 +1790,7 @@ export interface components {
             range_seconds: number;
             /** Step Seconds */
             step_seconds: number;
+            summary: components["schemas"]["BandwidthSummary"];
             /** In Bits Per Second */
             in_bits_per_second: components["schemas"]["MetricPoint"][];
             /** Out Bits Per Second */
@@ -1535,15 +1809,26 @@ export interface components {
             in_utilization_percent: components["schemas"]["MetricPoint"][];
             /** Out Utilization Percent */
             out_utilization_percent: components["schemas"]["MetricPoint"][];
-            /** In Utilization */
-            in_utilization: components["schemas"]["MetricPoint"][];
-            /** Out Utilization */
-            out_utilization: components["schemas"]["MetricPoint"][];
+        };
+        /** InterfaceSummaryRead */
+        InterfaceSummaryRead: {
+            /** Interface Id */
+            interface_id: number;
+            /** Interface Name */
+            interface_name: string;
+            /** Current In Bits Per Second */
+            current_in_bits_per_second: number | null;
+            /** Current Out Bits Per Second */
+            current_out_bits_per_second: number | null;
+            /** In Utilization Percent */
+            in_utilization_percent: number | null;
+            /** Out Utilization Percent */
+            out_utilization_percent: number | null;
         };
         /** LinkSpeedOverrideUpdate */
         LinkSpeedOverrideUpdate: {
-            /** Link Speed Override Mbps */
-            link_speed_override_mbps?: number | null;
+            /** Speed Override Bps */
+            speed_override_bps?: number | null;
         };
         /** MaintenanceWindowCreate */
         MaintenanceWindowCreate: {
@@ -1697,16 +1982,16 @@ export interface components {
             if_index: number;
             /** Name */
             name: string;
-            /** Alias */
-            alias: string | null;
+            /** Description */
+            description: string | null;
             /** Admin Status */
             admin_status: number | null;
             /** Oper Status */
             oper_status: number | null;
-            /** Link Speed Mbps */
-            link_speed_mbps: number | null;
-            /** Link Speed Override Mbps */
-            link_speed_override_mbps: number | null;
+            /** Speed Bps */
+            speed_bps: number | null;
+            /** Speed Override Bps */
+            speed_override_bps: number | null;
             /** Last In Errors */
             last_in_errors?: number | null;
             /** Last Out Errors */
@@ -1724,11 +2009,22 @@ export interface components {
          * OsFamily
          * @enum {string}
          */
-        OsFamily: "routeros" | "ios" | "iosxe" | "nxos" | "linux";
+        OsFamily: "routeros" | "ios" | "iosxe" | "nxos" | "linux" | "other";
         /** Page[AlertEventRead] */
         Page_AlertEventRead_: {
             /** Items */
             items: components["schemas"]["AlertEventRead"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+        };
+        /** Page[AuditLogRead] */
+        Page_AuditLogRead_: {
+            /** Items */
+            items: components["schemas"]["AuditLogRead"][];
             /** Total */
             total: number;
             /** Limit */
@@ -1823,6 +2119,75 @@ export interface components {
             limit: number;
             /** Offset */
             offset: number;
+        };
+        /** ProfileCoverageDevice */
+        ProfileCoverageDevice: {
+            /**
+             * Device Id
+             * Format: uuid
+             */
+            device_id: string;
+            /** Name */
+            name: string;
+            /** Site Code */
+            site_code: string;
+            /** Profile */
+            profile: string | null;
+            /** Profile Pinned */
+            profile_pinned: boolean;
+            /** Basic Metrics Only */
+            basic_metrics_only: boolean;
+        };
+        /** ProfileCoverageEntry */
+        ProfileCoverageEntry: {
+            /** Name */
+            name: string;
+            /** Known */
+            known: boolean;
+            /** Device Count */
+            device_count: number;
+            /** Devices */
+            devices: components["schemas"]["ProfileCoverageDevice"][];
+        };
+        /** ProfileCoverageRead */
+        ProfileCoverageRead: {
+            /** Profiles */
+            profiles: components["schemas"]["ProfileCoverageEntry"][];
+            /** Unassigned */
+            unassigned: components["schemas"]["ProfileCoverageDevice"][];
+            /** Basic Metrics Only */
+            basic_metrics_only: components["schemas"]["ProfileCoverageDevice"][];
+        };
+        /** ProfileFileRead */
+        ProfileFileRead: {
+            /** Name */
+            name: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Content */
+            content: string;
+        };
+        /** ProfileFileSummary */
+        ProfileFileSummary: {
+            /** Name */
+            name: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** ProfileFileUpdate */
+        ProfileFileUpdate: {
+            /** Content */
+            content: string;
         };
         /** SilenceCreate */
         SilenceCreate: {
@@ -2185,6 +2550,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    profile_coverage_api_v1_profiles_coverage_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfileCoverageRead"];
                 };
             };
         };
@@ -2810,12 +3195,9 @@ export interface operations {
             };
         };
     };
-    get_device_interfaces_metrics_api_v1_devices__device_id__interfaces_metrics_get: {
+    list_device_interface_summary_api_v1_devices__device_id__interfaces_summary_get: {
         parameters: {
-            query?: {
-                range_hours?: number;
-                step_seconds?: number;
-            };
+            query?: never;
             header?: never;
             path: {
                 device_id: string;
@@ -2830,7 +3212,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["InterfaceMetrics"][];
+                    "application/json": components["schemas"]["InterfaceSummaryRead"][];
                 };
             };
             /** @description Validation Error */
@@ -2889,10 +3271,53 @@ export interface operations {
             };
         };
     };
+    get_device_bandwidth_api_v1_devices__device_id__bandwidth_get: {
+        parameters: {
+            query?: {
+                range_hours?: components["schemas"]["BandwidthRangeHours"];
+                step_seconds?: number;
+            };
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceBandwidth"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     get_device_interface_metrics_api_v1_devices__device_id__interfaces__interface_id__metrics_get: {
         parameters: {
             query?: {
-                range_hours?: number;
+                range_hours?: components["schemas"]["BandwidthRangeHours"];
                 step_seconds?: number;
             };
             header?: never;
@@ -4047,6 +4472,158 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["DeviceDetail"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_audit_log_api_v1_audit_log_get: {
+        parameters: {
+            query?: {
+                actor?: string | null;
+                action?: string | null;
+                target_type?: string | null;
+                since?: string | null;
+                until?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_AuditLogRead_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_profile_files_api_v1_profiles_files_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfileFileSummary"][];
+                };
+            };
+        };
+    };
+    get_profile_file_api_v1_profiles_files__filename__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                filename: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfileFileRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_profile_file_api_v1_profiles_files__filename__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                filename: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProfileFileUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProfileFileSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_profile_file_api_v1_profiles_files__filename__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                filename: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

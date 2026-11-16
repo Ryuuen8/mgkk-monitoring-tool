@@ -15,7 +15,9 @@ COPY backend/app ./app
 COPY backend/scripts ./scripts
 COPY backend/alembic ./alembic
 COPY backend/alembic.ini ./alembic.ini
+COPY profiles ./profiles
 
-ENV PATH="/app/.venv/bin:$PATH"
+ENV PATH="/app/.venv/bin:$PATH" \
+    PROFILES_DIR=/app/profiles
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

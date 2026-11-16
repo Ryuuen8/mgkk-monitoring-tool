@@ -13,6 +13,15 @@ EVENT_CONFIG_CHANGE = "config_change"
 EVENT_BGP_CHANGE = "bgp_change"
 EVENT_DHCP = "dhcp"
 EVENT_PPP = "ppp"
+EVENT_STACK_MEMBER_LOST = "stack_member_lost"
+EVENT_STACK_MEMBER_ADDED = "stack_member_added"
+EVENT_STACK_MASTER_CHANGE = "stack_master_change"
+EVENT_FAN_FAILURE = "fan_failure"
+EVENT_FAN_RESTORED = "fan_restored"
+EVENT_POWER_SUPPLY_FAILURE = "power_supply_failure"
+EVENT_POWER_SUPPLY_RESTORED = "power_supply_restored"
+EVENT_POWER_REDUNDANCY_LOST = "power_redundancy_lost"
+EVENT_POWER_REDUNDANCY_RESTORED = "power_redundancy_restored"
 EVENT_GENERIC = "generic"
 
 ALWAYS_STORE = {
@@ -20,6 +29,15 @@ ALWAYS_STORE = {
     EVENT_AUTH_FAILURE,
     EVENT_BGP_CHANGE,
     EVENT_CONFIG_CHANGE,
+    EVENT_STACK_MEMBER_LOST,
+    EVENT_STACK_MEMBER_ADDED,
+    EVENT_STACK_MASTER_CHANGE,
+    EVENT_FAN_FAILURE,
+    EVENT_FAN_RESTORED,
+    EVENT_POWER_SUPPLY_FAILURE,
+    EVENT_POWER_SUPPLY_RESTORED,
+    EVENT_POWER_REDUNDANCY_LOST,
+    EVENT_POWER_REDUNDANCY_RESTORED,
 }
 
 _PRI = re.compile(r"^<(?P<pri>\d{1,3})>")
@@ -151,6 +169,58 @@ def _classify_cisco(match: re.Match[str], message: str) -> str:
         return EVENT_CONFIG_CHANGE
     if facility == "BGP" and mnemonic == "ADJCHANGE":
         return EVENT_BGP_CHANGE
+
+    text = f"{facility} {mnemonic} {message}".lower()
+    if "stack" in text:
+        if "master" in text and any(
+            word in text for word in ("elect", "change", "switch", "new master")
+        ):
+            return EVENT_STACK_MASTER_CHANGE
+        if "member" in text:
+            if any(
+                word in text
+                for word in ("remov", "lost", "down", "leave", "fail")
+            ):
+                return EVENT_STACK_MEMBER_LOST
+            if any(
+                word in text
+                for word in ("add", "join", "insert", "ready", "up")
+            ):
+                return EVENT_STACK_MEMBER_ADDED
+    if "fan" in text:
+        if any(word in text for word in ("fail", "fault", "not present", "remov")):
+            return EVENT_FAN_FAILURE
+        if any(
+            word in text for word in ("ok", "normal", "restor", "recover", "insert")
+        ):
+            return EVENT_FAN_RESTORED
+    power_text = (
+        "power supply" in text
+        or "power-supply" in text
+        or re.search(r"\b(psu|pwr)\b", text) is not None
+        or facility.startswith("C6KPWR")
+        or (
+            facility.startswith("PLATFORM_ENV")
+            and any(word in text for word in ("power", "psu", "pwr"))
+        )
+    )
+    if power_text:
+        if "redundan" in text:
+            if any(word in text for word in ("lost", "fail", "remov")):
+                return EVENT_POWER_REDUNDANCY_LOST
+            if any(
+                word in text for word in ("restor", "ok", "normal", "recover")
+            ):
+                return EVENT_POWER_REDUNDANCY_RESTORED
+        if any(
+            word in text
+            for word in ("fail", "fault", "not present", "remov", "bad")
+        ):
+            return EVENT_POWER_SUPPLY_FAILURE
+        if any(
+            word in text for word in ("restor", "ok", "normal", "recover", "good")
+        ):
+            return EVENT_POWER_SUPPLY_RESTORED
     return _classify(facility, message)
 
 

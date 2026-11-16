@@ -4,7 +4,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from app.api.routes import alerts as alerts_module
+from app.models import Device, DeviceGroup, Site
+from conftest import TEST_WEBHOOK_TOKEN
 from httpx import AsyncClient
+
+WEBHOOK_AUTH = {"Authorization": f"Bearer {TEST_WEBHOOK_TOKEN}"}
 
 
 def _body(
@@ -82,7 +86,9 @@ async def test_webhook_ingests_firing_and_resolved_alerts(
         device_name=device["name"],
     )
 
-    response = await client.post("/api/v1/alerts/webhook", json=payload)
+    response = await client.post(
+        "/api/v1/alerts/webhook", json=payload, headers=WEBHOOK_AUTH
+    )
     assert response.status_code == 200
     assert response.json() == {"processed": 1, "suppressed": 0}
 
@@ -103,6 +109,7 @@ async def test_webhook_ingests_firing_and_resolved_alerts(
 
     resolved = await client.post(
         "/api/v1/alerts/webhook",
+        headers=WEBHOOK_AUTH,
         json=_body(
             site_code=site["code"],
             device_id=device["id"],
@@ -172,6 +179,7 @@ async def test_webhook_respects_open_maintenance_windows(
 
     ingested = await client.post(
         "/api/v1/alerts/webhook",
+        headers=WEBHOOK_AUTH,
         json=_body(
             site_code=site["code"],
             device_id=device["id"],
@@ -227,10 +235,100 @@ async def test_maintenance_window_validation_and_target_lookup(
     assert missing.status_code == 404
 
 
+def _recording_silences(monkeypatch: pytest.MonkeyPatch) -> list[list[dict]]:
+    created: list[list[dict]] = []
+
+    async def fake_create(
+        matchers: list[dict],
+        _starts_at: datetime,
+        _ends_at: datetime,
+        *,
+        created_by: str,
+        comment: str,
+    ) -> str:
+        created.append(matchers)
+        return f"silence-{len(created)}"
+
+    monkeypatch.setattr(alerts_module.alertmanager, "create_silence", fake_create)
+    return created
+
+
+async def test_maintenance_group_scope_silences_every_member(
+    client: AsyncClient, session, monkeypatch: pytest.MonkeyPatch
+):
+    created = _recording_silences(monkeypatch)
+    site = Site(code="HQ", name="Headquarters")
+    session.add(site)
+    await session.flush()
+    first = Device(
+        site_id=site.id,
+        site=site,
+        name="core-rtr1",
+        mgmt_ip="192.0.2.10",
+        poll_interval_seconds=60,
+    )
+    second = Device(
+        site_id=site.id,
+        site=site,
+        name="edge-rtr2",
+        mgmt_ip="192.0.2.11",
+        poll_interval_seconds=60,
+    )
+    group = DeviceGroup(name="Core routers", devices=[first, second])
+    session.add(group)
+    await session.commit()
+
+    now = datetime.now(UTC)
+    response = await client.post(
+        "/api/v1/maintenance-windows",
+        json={
+            "name": "Group upgrade",
+            "scope_type": "group",
+            "target_id": str(group.public_id),
+            "starts_at": (now - timedelta(minutes=5)).isoformat(),
+            "ends_at": (now + timedelta(hours=1)).isoformat(),
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["group_id"] == str(group.public_id)
+    assert response.json()["silence_ids"] == ["silence-1", "silence-2"]
+    assert created == [
+        [{"name": "device", "value": "core-rtr1"}],
+        [{"name": "device", "value": "edge-rtr2"}],
+    ]
+
+
+async def test_maintenance_site_scope_silences_the_site(
+    client: AsyncClient, session, monkeypatch: pytest.MonkeyPatch
+):
+    created = _recording_silences(monkeypatch)
+    site = Site(code="DR", name="Disaster recovery")
+    session.add(site)
+    await session.commit()
+
+    now = datetime.now(UTC)
+    response = await client.post(
+        "/api/v1/maintenance-windows",
+        json={
+            "name": "Site power work",
+            "scope_type": "site",
+            "target_id": str(site.public_id),
+            "starts_at": (now - timedelta(minutes=5)).isoformat(),
+            "ends_at": (now + timedelta(hours=1)).isoformat(),
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["site_id"] == str(site.public_id)
+    assert created == [[{"name": "site", "value": "DR"}]]
+
+
 async def test_acknowledge_alert_and_list_filters(client: AsyncClient):
     site, device = await _site_and_device(client)
     await client.post(
         "/api/v1/alerts/webhook",
+        headers=WEBHOOK_AUTH,
         json=_body(
             site_code=site["code"],
             device_id=device["id"],
@@ -240,6 +338,7 @@ async def test_acknowledge_alert_and_list_filters(client: AsyncClient):
     )
     await client.post(
         "/api/v1/alerts/webhook",
+        headers=WEBHOOK_AUTH,
         json=_body(
             site_code=site["code"],
             device_id=device["id"],

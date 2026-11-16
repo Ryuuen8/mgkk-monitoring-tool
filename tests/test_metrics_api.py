@@ -171,17 +171,17 @@ async def test_interface_speed_override_and_bandwidth_metrics(
         device_id=device["id"],
         if_index=3,
         name="ether3",
-        link_speed_mbps=1000,
+        speed_bps=1_000_000_000,
     )
     session.add(interface)
     await session.commit()
 
     updated = await client.patch(
         f"/api/devices/{device['id']}/interfaces/{interface.id}",
-        json={"link_speed_override_mbps": 2500},
+        json={"speed_override_bps": 2_500_000_000},
     )
     assert updated.status_code == 200
-    assert updated.json()["link_speed_override_mbps"] == 2500
+    assert updated.json()["speed_override_bps"] == 2_500_000_000
 
     observed_queries: list[str] = []
 
@@ -206,7 +206,11 @@ async def test_interface_speed_override_and_bandwidth_metrics(
     assert body["in_bits_per_second"] == [
         {"t": 1_700_000_000.0, "value": 12.5}
     ]
-    assert len(observed_queries) == 11
+    assert body["summary"]["current_in_bits_per_second"] == 12.5
+    assert body["summary"]["peak_out_bits_per_second"] == 12.5
+    assert body["summary"]["current_in_utilization_percent"] == 12.5
+    assert "in_utilization" not in body
+    assert len(observed_queries) == 9
     assert all(
         'device="metrics-rtr1"' in query
         and 'interface="ether3"' in query

@@ -47,12 +47,12 @@
       },
       "targets": [
         {
-          "expr": "rate(interface_in_bytes_total{device=~\"$device\",interface=~\"$interface\"}[5m]) * 8",
+          "expr": "interface_in_bits_per_second{device=~\"$device\",interface=~\"$interface\"}",
           "legendFormat": "{{device}} / {{interface}} in",
           "refId": "A"
         },
         {
-          "expr": "rate(interface_out_bytes_total{device=~\"$device\",interface=~\"$interface\"}[5m]) * 8",
+          "expr": "interface_out_bits_per_second{device=~\"$device\",interface=~\"$interface\"}",
           "legendFormat": "{{device}} / {{interface}} out",
           "refId": "B"
         }
@@ -86,12 +86,12 @@
       },
       "targets": [
         {
-          "expr": "interface_in_link_utilization_ratio{device=~\"$device\",interface=~\"$interface\"}",
+          "expr": "interface_in_utilization_ratio{device=~\"$device\",interface=~\"$interface\"}",
           "legendFormat": "{{device}} / {{interface}} in",
           "refId": "A"
         },
         {
-          "expr": "interface_out_link_utilization_ratio{device=~\"$device\",interface=~\"$interface\"}",
+          "expr": "interface_out_utilization_ratio{device=~\"$device\",interface=~\"$interface\"}",
           "legendFormat": "{{device}} / {{interface}} out",
           "refId": "B"
         }
@@ -238,7 +238,7 @@
       },
       "targets": [
         {
-          "expr": "device_memory_usage_bytes{device=~\"$device\"}",
+          "expr": "device_memory_used_bytes{device=~\"$device\"}",
           "legendFormat": "{{device}} memory used",
           "refId": "A"
         }
@@ -269,11 +269,11 @@
           "type": "prometheus",
           "uid": "${datasource}"
         },
-        "definition": "label_values(interface_in_bytes_total, device)",
+        "definition": "label_values(interface_in_octets_total, device)",
         "includeAll": true,
         "multi": true,
         "name": "device",
-        "query": "label_values(interface_in_bytes_total, device)",
+        "query": "label_values(interface_in_octets_total, device)",
         "refresh": 1,
         "type": "query"
       },
@@ -283,11 +283,11 @@
           "type": "prometheus",
           "uid": "${datasource}"
         },
-        "definition": "label_values(interface_in_bytes_total{device=~\"$device\"}, interface)",
+        "definition": "label_values(interface_in_octets_total{device=~\"$device\"}, interface)",
         "includeAll": true,
         "multi": true,
         "name": "interface",
-        "query": "label_values(interface_in_bytes_total{device=~\"$device\"}, interface)",
+        "query": "label_values(interface_in_octets_total{device=~\"$device\"}, interface)",
         "refresh": 1,
         "type": "query"
       }

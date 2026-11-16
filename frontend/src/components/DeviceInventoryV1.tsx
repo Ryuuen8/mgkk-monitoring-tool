@@ -7,6 +7,7 @@ import {
   formatLatency,
   formatOsFamily,
   OS_FAMILIES,
+  showsPacketLoss,
   type CollectorV1,
   type DeviceV1,
   type DeviceV1Status,
@@ -19,6 +20,7 @@ const PAGE_SIZE = 25;
 
 type Props = {
   refreshToken: number;
+  canManage: boolean;
   onAdd: () => void;
   onOpen: (id: string) => void;
   onEdit: (id: string) => void;
@@ -27,6 +29,7 @@ type Props = {
 
 function DeviceInventoryV1({
   refreshToken,
+  canManage,
   onAdd,
   onOpen,
   onEdit,
@@ -153,9 +156,11 @@ function DeviceInventoryV1({
             Stable device identities with live ICMP reachability.
           </p>
         </div>
-        <button className="button button-primary" onClick={onAdd}>
-          + Add device
-        </button>
+        {canManage && (
+          <button className="button button-primary" onClick={onAdd}>
+            + Add device
+          </button>
+        )}
       </div>
 
       {devicesQuery.error && (
@@ -217,10 +222,16 @@ function DeviceInventoryV1({
       ) : total === 0 && !hasFilters ? (
         <div className="empty-state">
           <h2>No devices yet</h2>
-          <p>Add a device to start monitoring its reachability.</p>
-          <button className="button button-primary" onClick={onAdd}>
-            Add device
-          </button>
+          <p>
+            {canManage
+              ? "Add a device to start monitoring its reachability."
+              : "No devices have been added yet. Ask an operator to register one."}
+          </p>
+          {canManage && (
+            <button className="button button-primary" onClick={onAdd}>
+              Add device
+            </button>
+          )}
         </div>
       ) : total === 0 ? (
         <p className="muted">No devices match the current filters.</p>
@@ -258,12 +269,19 @@ function DeviceInventoryV1({
                         >
                           {device.name}
                         </button>
-                        {device.vendor && (
+                        {(device.vendor ||
+                          device.os_family ||
+                          device.profile) && (
                           <span className="device-host">
-                            {device.vendor}
-                            {device.os_family
-                              ? ` · ${formatOsFamily(device.os_family)}`
-                              : ""}
+                            {[
+                              device.vendor ?? device.model,
+                              device.os_family
+                                ? formatOsFamily(device.os_family)
+                                : null,
+                              device.profile,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
                           </span>
                         )}
                       </td>
@@ -291,9 +309,10 @@ function DeviceInventoryV1({
                         {formatLatency(status?.latency_ms)}
                       </td>
                       <td className="mono">
-                        {status?.packet_loss_percent == null
-                          ? "—"
-                          : `${status.packet_loss_percent.toFixed(1)}%`}
+                        {showsPacketLoss(device.check_type) &&
+                        status?.packet_loss_percent != null
+                          ? `${status.packet_loss_percent.toFixed(1)}%`
+                          : "—"}
                       </td>
                       <td>
                         <div className="row-actions">
@@ -303,18 +322,22 @@ function DeviceInventoryV1({
                           >
                             Open
                           </button>
-                          <button
-                            className="link-button"
-                            onClick={() => onEdit(device.id)}
-                          >
-                            Edit
-                          </button>
-                          <button
-                            className="link-button link-danger"
-                            onClick={() => void removeDevice(device)}
-                          >
-                            Delete
-                          </button>
+                          {canManage && (
+                            <>
+                              <button
+                                className="link-button"
+                                onClick={() => onEdit(device.id)}
+                              >
+                                Edit
+                              </button>
+                              <button
+                                className="link-button link-danger"
+                                onClick={() => void removeDevice(device)}
+                              >
+                                Delete
+                              </button>
+                            </>
+                          )}
                         </div>
                       </td>
                     </tr>

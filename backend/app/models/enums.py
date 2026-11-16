@@ -23,6 +23,7 @@ class OsFamily(str, enum.Enum):
     IOSXE = "iosxe"
     NXOS = "nxos"
     LINUX = "linux"
+    OTHER = "other"
 
 
 class CollectorType(str, enum.Enum):

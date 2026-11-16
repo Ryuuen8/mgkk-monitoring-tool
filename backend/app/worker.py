@@ -19,14 +19,20 @@ from datetime import UTC, datetime
 from typing import Any
 
 from dotenv import load_dotenv
-from prometheus_client import Counter, Gauge, start_http_server
-from sqlalchemy import select
+from prometheus_client import Gauge, start_http_server
+from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
-from app.collectors import get_collector
-from app.collectors.base import NeighborData
-from app.collectors.generic_snmp import GenericSNMPCollector
+from app.collectors import get_collector, ssh
+from app.collectors.base import CollectionResult, NeighborData
+from app.collectors.cisco.collector import (
+    _merge_neighbors,
+    poll_cdp_neighbors,
+    poll_stack_members,
+)
+from app.collectors.generic_snmp import collector as generic_snmp
+from app.collectors.profile_engine import ProfileResult, poll_profile
 from app.db.session import SessionLocal
 from app.models import (
     CollectorType,
@@ -38,8 +44,16 @@ from app.models import (
     NetworkInterface,
 )
 from app.models.credentials import SnmpAuthProtocol, SnmpPrivacyProtocol
+from app.profiles import (
+    ProfileError,
+    ResolvedProfile,
+    get_registry,
+    load_profiles,
+    profile_signature,
+)
 from app.services import events
 from app.services.credentials import decrypt_secret
+from app.telemetry import THRESHOLD_METRICS, telemetry
 
 load_dotenv()
 
@@ -75,141 +89,6 @@ PING_PACKET_LOSS = Gauge(
     "ping_packet_loss_ratio",
     "ICMP packet loss ratio (0-1) of the last poll",
     ("device", "site", "device_id"),
-)
-INTERFACE_IN_BYTES = Counter(
-    "interface_in_bytes_total",
-    "Total inbound interface bytes observed by the poller",
-    ("device", "interface", "site"),
-)
-INTERFACE_OUT_BYTES = Counter(
-    "interface_out_bytes_total",
-    "Total outbound interface bytes observed by the poller",
-    ("device", "interface", "site"),
-)
-INTERFACE_IN_ERRORS = Counter(
-    "interface_in_errors_total",
-    "Total inbound interface errors observed by the poller",
-    ("device", "interface", "site"),
-)
-INTERFACE_OUT_ERRORS = Counter(
-    "interface_out_errors_total",
-    "Total outbound interface errors observed by the poller",
-    ("device", "interface", "site"),
-)
-INTERFACE_IN_DISCARDS = Counter(
-    "interface_in_discards_total",
-    "Total inbound interface discards observed by the poller",
-    ("device", "interface", "site"),
-)
-INTERFACE_OUT_DISCARDS = Counter(
-    "interface_out_discards_total",
-    "Total outbound interface discards observed by the poller",
-    ("device", "interface", "site"),
-)
-INTERFACE_CRC_ERRORS = Counter(
-    "interface_crc_errors_total",
-    "Total Ethernet CRC/FCS errors observed by the poller",
-    ("device", "interface", "site"),
-)
-INTERFACE_ADMIN_STATUS = Gauge(
-    "interface_admin_status",
-    "IF-MIB administrative status enum value",
-    ("device", "interface", "site"),
-)
-INTERFACE_OPER_STATUS = Gauge(
-    "interface_oper_status",
-    "IF-MIB operational status enum value",
-    ("device", "interface", "site"),
-)
-INTERFACE_SPEED = Gauge(
-    "interface_speed_mbps",
-    "Reported interface link speed in megabits per second",
-    ("device", "interface", "site"),
-)
-INTERFACE_EFFECTIVE_SPEED = Gauge(
-    "interface_effective_speed_mbps",
-    "Effective interface speed after applying any manual override",
-    ("device", "interface", "site"),
-)
-INTERFACE_IN_LINK_UTILIZATION = Gauge(
-    "interface_in_link_utilization_ratio",
-    "Inbound interface traffic as a fraction of configured link speed",
-    ("device", "interface", "site"),
-)
-INTERFACE_OUT_LINK_UTILIZATION = Gauge(
-    "interface_out_link_utilization_ratio",
-    "Outbound interface traffic as a fraction of configured link speed",
-    ("device", "interface", "site"),
-)
-INTERFACE_IN_UTILIZATION_PERCENT = Gauge(
-    "interface_in_utilization_percent",
-    "Inbound interface utilization percentage",
-    ("device", "interface", "site"),
-)
-INTERFACE_OUT_UTILIZATION_PERCENT = Gauge(
-    "interface_out_utilization_percent",
-    "Outbound interface utilization percentage",
-    ("device", "interface", "site"),
-)
-DEVICE_UPTIME = Gauge(
-    "device_uptime_seconds",
-    "System uptime in seconds",
-    ("device", "site"),
-)
-DEVICE_MEMORY_TOTAL = Gauge(
-    "device_memory_total_bytes",
-    "Total device memory in bytes",
-    ("device", "site"),
-)
-DEVICE_CPU_USAGE = Gauge(
-    "device_cpu_usage_percent",
-    "CPU utilization percentage",
-    ("device", "site"),
-)
-DEVICE_MEMORY_USAGE = Gauge(
-    "device_memory_usage_bytes",
-    "Used memory in bytes",
-    ("device", "site"),
-)
-DEVICE_DISK_USAGE = Gauge(
-    "device_disk_usage_bytes",
-    "Used disk space in bytes",
-    ("device", "site"),
-)
-DEVICE_TEMPERATURE = Gauge(
-    "device_temperature_celsius",
-    "Device temperature in degrees Celsius",
-    ("device", "site"),
-)
-DEVICE_VOLTAGE = Gauge(
-    "device_voltage_volts",
-    "Device voltage in volts",
-    ("device", "site"),
-)
-DEVICE_FAN_SPEED = Gauge(
-    "device_fan_speed_rpm",
-    "Lowest reported fan speed in revolutions per minute",
-    ("device", "site"),
-)
-DEVICE_FANS_OK = Gauge(
-    "device_fans_ok",
-    "1 when all reported fans are normal, 0 when any is not, -1 when unavailable",
-    ("device", "site"),
-)
-DEVICE_POWER_SUPPLIES_OK = Gauge(
-    "device_power_supplies_ok",
-    "1 when all reported power supplies are normal, 0 when any is not, -1 when unavailable",
-    ("device", "site"),
-)
-DEVICE_POWER_SUPPLIES_TOTAL = Gauge(
-    "device_power_supplies_total",
-    "Number of power supplies reported by the device",
-    ("device", "site"),
-)
-DEVICE_POWER_SUPPLIES_FAILED = Gauge(
-    "device_power_supplies_failed",
-    "Number of power supplies reporting a failed state",
-    ("device", "site"),
 )
 DEVICE_PARENT_INFO = Gauge(
     "device_parent_info",
@@ -260,14 +139,16 @@ class PingResult:
     packet_loss: float  # ratio 0-1
 
 
-Pinger = Callable[[str], Awaitable[PingResult]]
+Pinger = Callable[[str, int, float], Awaitable[PingResult]]
 
 
-async def icmp_ping(address: str) -> PingResult:
-    """Ping an address three times with icmplib."""
+async def icmp_ping(
+    address: str, count: int = 5, timeout: float = 2.0
+) -> PingResult:
+    """Ping an address `count` times, using the device's own settings."""
     from icmplib import async_ping
 
-    result = await async_ping(address, count=3, timeout=2)
+    result = await async_ping(address, count=count, timeout=timeout)
     return PingResult(
         is_alive=bool(result.is_alive),
         avg_rtt=float(result.avg_rtt) / 1000.0,
@@ -275,7 +156,9 @@ async def icmp_ping(address: str) -> PingResult:
     )
 
 
-async def snmp_check(address: str, port: int, community: str) -> PingResult:
+async def snmp_check(
+    address: str, port: int, community: str, *, timeout: float = 2.0
+) -> PingResult:
     """Check SNMPv2c availability by reading sysUpTime."""
     import pysnmp.hlapi.v3arch.asyncio as hlapi
 
@@ -283,7 +166,7 @@ async def snmp_check(address: str, port: int, community: str) -> PingResult:
     started = time.perf_counter()
     try:
         target = await hlapi.UdpTransportTarget.create(
-            (address, port), timeout=2, retries=0
+            (address, port), timeout=timeout, retries=0
         )
         indication, error_status, _, var_binds = await hlapi.get_cmd(
             engine,
@@ -313,7 +196,9 @@ async def _snmp_profile_check(device: Device) -> PingResult:
     started = time.perf_counter()
     try:
         target = await hlapi.UdpTransportTarget.create(
-            (str(device.mgmt_ip), profile.port), timeout=2, retries=0
+            (str(device.mgmt_ip), profile.port),
+            timeout=device.ping_timeout_seconds,
+            retries=0,
         )
         indication, error_status, _, var_binds = await hlapi.get_cmd(
             engine,
@@ -364,133 +249,6 @@ def _snmp_auth(profile: Any) -> Any:
     )
 
 
-async def _snmp_get(
-    engine: Any, auth: Any, target: Any, oids: list[str]
-) -> dict[str, Any]:
-    import pysnmp.hlapi.v3arch.asyncio as hlapi
-
-    indication, error_status, _, var_binds = await hlapi.get_cmd(
-        engine,
-        auth,
-        target,
-        hlapi.ContextData(),
-        *(hlapi.ObjectType(hlapi.ObjectIdentity(oid)) for oid in oids),
-    )
-    if indication or error_status:
-        raise OSError("SNMP GET failed")
-    return {str(name): value for name, value in var_binds}
-
-
-async def _snmp_walk(engine: Any, auth: Any, target: Any, base_oid: str) -> dict[int, Any]:
-    import pysnmp.hlapi.v3arch.asyncio as hlapi
-
-    values: dict[int, Any] = {}
-    async for indication, error_status, _, var_binds in hlapi.walk_cmd(
-        engine,
-        auth,
-        target,
-        hlapi.ContextData(),
-        hlapi.ObjectType(hlapi.ObjectIdentity(base_oid)),
-        lexicographicMode=False,
-    ):
-        if indication or error_status:
-            raise OSError(f"SNMP walk failed for {base_oid}")
-        for name, value in var_binds:
-            oid = str(name)
-            if not oid.startswith(base_oid + "."):
-                continue
-            try:
-                index = int(oid.rsplit(".", 1)[1])
-            except ValueError:
-                continue
-            values[index] = value
-    return values
-
-
-def _aggregate_host_resources(
-    processor_loads: dict[int, Any],
-    storage_types: dict[int, Any],
-    storage_allocation_units: dict[int, Any],
-    storage_sizes: dict[int, Any],
-    storage_used: dict[int, Any],
-) -> tuple[float | None, int | None, int | None]:
-    cpu_values = [
-        value
-        for raw in processor_loads.values()
-        if (value := _snmp_int(raw)) is not None
-    ]
-    cpu_usage = sum(cpu_values) / len(cpu_values) if cpu_values else None
-
-    memory_total = 0
-    memory_used = 0
-    memory_found = False
-    for index, raw_type in storage_types.items():
-        if _snmp_int(raw_type) != 2:  # hrStorageRam
-            continue
-        allocation_units = _snmp_int(storage_allocation_units.get(index))
-        size = _snmp_int(storage_sizes.get(index))
-        used = _snmp_int(storage_used.get(index))
-        if (
-            allocation_units is None
-            or size is None
-            or used is None
-            or allocation_units < 0
-            or size < 0
-            or used < 0
-        ):
-            continue
-        memory_total += allocation_units * size
-        memory_used += allocation_units * used
-        memory_found = True
-
-    if not memory_found:
-        return cpu_usage, None, None
-    return cpu_usage, memory_total, memory_used
-
-
-async def _poll_host_resources(
-    engine: Any, auth: Any, target: Any, device_name: str
-) -> tuple[float | None, int | None, int | None]:
-    processor_load_oid = "1.3.6.1.2.1.25.3.3.1.2"
-    storage_oids = {
-        "type": "1.3.6.1.2.1.25.2.3.1.2",
-        "allocation_units": "1.3.6.1.2.1.25.2.3.1.4",
-        "size": "1.3.6.1.2.1.25.2.3.1.5",
-        "used": "1.3.6.1.2.1.25.2.3.1.6",
-    }
-
-    try:
-        processor_loads = await _snmp_walk(engine, auth, target, processor_load_oid)
-    except OSError as exc:
-        logger.warning(
-            "Standard SNMP CPU metrics unavailable for %s: %s",
-            device_name,
-            type(exc).__name__,
-        )
-        processor_loads = {}
-
-    try:
-        storage = {
-            name: await _snmp_walk(engine, auth, target, oid)
-            for name, oid in storage_oids.items()
-        }
-    except OSError as exc:
-        logger.warning(
-            "Standard SNMP memory metrics unavailable for %s: %s",
-            device_name,
-            type(exc).__name__,
-        )
-        storage = {}
-
-    return _aggregate_host_resources(
-        processor_loads,
-        storage.get("type", {}),
-        storage.get("allocation_units", {}),
-        storage.get("size", {}),
-        storage.get("used", {}),
-    )
-
-
 def _snmp_int(value: Any) -> int | None:
     try:
         return int(value)
@@ -498,130 +256,160 @@ def _snmp_int(value: Any) -> int | None:
         return None
 
 
-def _counter_delta(current: int, previous: Any, *, bits: int = 64) -> int:
-    if previous is None:
-        return 0
-    prior = int(previous)
-    if current >= prior:
-        return current - prior
-    maximum = (1 << bits) - 1
-    if prior >= maximum * 9 // 10 and current <= maximum // 10:
-        return maximum - prior + current + 1
-    return current
+_SNMP_CREDENTIAL_TYPES = {CredentialType.SNMP_V2C, CredentialType.SNMP_V3}
+
+_COUNTER_LABELS = {
+    "in_octets": "interface_in_octets_total",
+    "out_octets": "interface_out_octets_total",
+    "in_errors": "interface_in_errors_total",
+    "out_errors": "interface_out_errors_total",
+    "in_discards": "interface_in_discards_total",
+    "out_discards": "interface_out_discards_total",
+    "crc_errors": "interface_in_crc_errors_total",
+}
+
+_HEALTH_GAUGES = {
+    "cpu_usage_percent": "device_cpu_usage_percent",
+    "memory_used_bytes": "device_memory_used_bytes",
+    "memory_total_bytes": "device_memory_total_bytes",
+    "disk_used_bytes": "device_disk_used_bytes",
+    "disk_total_bytes": "device_disk_total_bytes",
+    "temperature_celsius": "device_temperature_celsius",
+    "voltage_volts": "device_voltage_volts",
+    "fan_speed_rpm": "device_fan_speed_rpm",
+    "fans_ok": "device_fan_status",
+    "power_supplies_ok": "device_power_supply_status",
+    "power_supplies_total": "device_power_supplies_total",
+    "power_supplies_failed": "device_power_supplies_failed",
+}
+
+_INTERFACE_MANAGED_LABELS = {
+    "interface_admin_status",
+    "interface_oper_status",
+    "interface_speed_bps",
+    *_COUNTER_LABELS.values(),
+}
 
 
-def _remove_interface_metrics(device: Device, interface_name: str) -> None:
-    labels = (device.name, interface_name, device.site.code)
-    for metric in (
-        INTERFACE_IN_BYTES,
-        INTERFACE_OUT_BYTES,
-        INTERFACE_IN_ERRORS,
-        INTERFACE_OUT_ERRORS,
-        INTERFACE_IN_DISCARDS,
-        INTERFACE_OUT_DISCARDS,
-        INTERFACE_CRC_ERRORS,
-        INTERFACE_ADMIN_STATUS,
-        INTERFACE_OPER_STATUS,
-        INTERFACE_SPEED,
-        INTERFACE_EFFECTIVE_SPEED,
-        INTERFACE_IN_LINK_UTILIZATION,
-        INTERFACE_OUT_LINK_UTILIZATION,
-        INTERFACE_IN_UTILIZATION_PERCENT,
-        INTERFACE_OUT_UTILIZATION_PERCENT,
-    ):
-        metric.remove(*labels)
+def _is_snmp_device(device: Device) -> bool:
+    credential = device.credential_profile
+    return (
+        device.check_type is DeviceCheckType.SNMP
+        and credential is not None
+        and credential.credential_type in _SNMP_CREDENTIAL_TYPES
+    )
 
 
-async def poll_snmp_telemetry(device: Device) -> dict[int, dict[str, Any]]:
-    """Compatibility wrapper around the generic collector's typed MIB polls."""
-    result = await GenericSNMPCollector().collect(device)
-    if result.system is not None:
-        device.snmp_system_description = result.system.description
-        device.snmp_system_name = result.system.name
-        device.uptime_seconds = result.system.uptime_seconds
-    if result.health is not None:
-        for field in result.health.model_fields:
-            setattr(device, field, getattr(result.health, field))
-    return result.interfaces
+def _device_profile(device: Device) -> ResolvedProfile:
+    registry = get_registry()
+    if device.profile:
+        profile = registry.get(device.profile)
+        if profile is not None:
+            return profile
+    return registry.baseline
 
 
-async def _poll_mikrotik_snmp_resources(
-    engine: Any, auth: Any, target: Any, device: Device
-) -> None:
-    core_oids = {
-        "cpu": "1.3.6.1.4.1.14988.1.1.3.11.0",
-        "memory_total": "1.3.6.1.4.1.14988.1.1.3.1.0",
-        "memory_free": "1.3.6.1.4.1.14988.1.1.3.2.0",
-    }
-    optional_oids = {
-        "disk_total": "1.3.6.1.4.1.14988.1.1.3.4.0",
-        "disk_free": "1.3.6.1.4.1.14988.1.1.3.5.0",
-        "voltage": "1.3.6.1.4.1.14988.1.1.3.6.0",
-        "temperature": "1.3.6.1.4.1.14988.1.1.3.7.0",
-    }
-    oids = core_oids | optional_oids
+async def collect_telemetry(device: Device) -> CollectionResult | ProfileResult:
+    """Collect one poll using the collector requested by the device profile."""
+    profile = _device_profile(device)
+    if profile.collector != "snmp":
+        return await get_collector(profile.collector).collect(device)
+    if not _is_snmp_device(device):
+        return await get_collector(device.collector).collect(device)
+
     try:
-        values = await _snmp_get(engine, auth, target, list(core_oids.values()))
-    except OSError as exc:
-        logger.warning(
-            "MikroTik resource MIB unavailable for %s; trying HOST-RESOURCES-MIB (%s)",
-            device.name,
-            type(exc).__name__,
-        )
-        (
-            device.cpu_usage_percent,
-            device.memory_total_bytes,
-            device.memory_used_bytes,
-        ) = await _poll_host_resources(engine, auth, target, device.name)
-        return
+        retries = int(profile.scalar_flag("snmp_retries", 0))
+    except (TypeError, ValueError):
+        retries = 0
+    engine, auth, target = await generic_snmp.open_target(
+        device,
+        timeout=profile.scalar_flag("snmp_timeout_seconds", 2.0),
+        retries=max(0, retries),
+    )
     try:
-        values.update(
-            await _snmp_get(engine, auth, target, list(optional_oids.values()))
+        result = await poll_profile(
+            engine, auth, target, profile, device_name=device.name
         )
-    except OSError as exc:
-        logger.info(
-            "MikroTik optional resource MIB values unavailable together for %s; "
-            "reading individually (%s)",
-            device.name,
-            type(exc).__name__,
-        )
-        for name, oid in optional_oids.items():
+        if device.collector is CollectorType.CISCO:
             try:
-                values.update(await _snmp_get(engine, auth, target, [oid]))
-            except OSError:
-                logger.info("MikroTik %s MIB value unavailable for %s", name, device.name)
+                cdp = await poll_cdp_neighbors(engine, auth, target)
+                result.neighbors = _merge_neighbors([*result.neighbors, *cdp])
+                stack = await poll_stack_members(engine, auth, target, device.name)
+                if stack:
+                    result.snapshots["stack_members"] = stack
+            except OSError as exc:
+                logger.info(
+                    "Cisco extras unavailable for %s: %s",
+                    device.name,
+                    type(exc).__name__,
+                )
+        if profile.ssh.enabled:
+            try:
+                outputs = await ssh.run_commands(device, profile.ssh)
+            except Exception as exc:  # noqa: BLE001 - SSH must not fail SNMP polling
+                logger.info(
+                    "SSH collection unavailable for %s: %s",
+                    device.name,
+                    type(exc).__name__,
+                )
+            else:
+                result.snapshots.update(ssh.snapshots(outputs))
+    finally:
+        engine.close_dispatcher()
+    return result
 
-    def value(name: str) -> int | None:
-        return _snmp_int(values.get(oids[name]))
 
-    cpu = value("cpu")
-    total_memory = value("memory_total")
-    free_memory = value("memory_free")
-    total_disk = value("disk_total")
-    free_disk = value("disk_free")
-    voltage = value("voltage")
-    device.cpu_usage_percent = float(cpu) if cpu is not None else None
-    device.memory_total_bytes = total_memory
-    device.memory_used_bytes = (
-        max(total_memory - free_memory, 0)
-        if total_memory is not None and free_memory is not None
-        else None
+def _publish_snmp_up(device: Device, value: int) -> None:
+    telemetry.set_device_gauge(
+        "snmp_up", device.name, device.site.code, float(value)
     )
-    device.disk_total_bytes = total_disk
-    device.disk_used_bytes = (
-        max(total_disk - free_disk, 0)
-        if total_disk is not None and free_disk is not None
-        else None
+
+
+def _publish_device_telemetry(
+    device: Device, result: CollectionResult | ProfileResult
+) -> None:
+    site = device.site.code
+    if result.system is not None and result.system.uptime_seconds is not None:
+        telemetry.set_device_gauge(
+            "device_uptime_seconds",
+            device.name,
+            site,
+            float(result.system.uptime_seconds),
+        )
+    if isinstance(result, ProfileResult):
+        for label, value in result.device_series.items():
+            telemetry.set_device_gauge(label, device.name, site, value)
+    stack_members = result.snapshots.get("stack_members") or []
+    master = next(
+        (
+            member.get("member")
+            for member in stack_members
+            if member.get("role") == "master"
+        ),
+        None,
     )
-    device.voltage_volts = voltage / 10 if voltage is not None else None
-    temperature = value("temperature")
-    device.temperature_celsius = (
-        float(temperature) if temperature is not None else None
-    )
+    if master is not None:
+        telemetry.set_device_gauge(
+            "device_stack_master_id", device.name, site, float(master)
+        )
+    else:
+        telemetry.remove_device_gauge("device_stack_master_id", device.name, site)
+    if result.health is None:
+        return
+    for field, label in _HEALTH_GAUGES.items():
+        value = getattr(result.health, field)
+        if value is None:
+            continue
+        telemetry.set_device_gauge(label, device.name, site, float(value))
 
 
 async def save_interface_telemetry(
-    session: AsyncSession, device: Device, interfaces: dict[int, dict[str, Any]]
+    session: AsyncSession,
+    device: Device,
+    interfaces: dict[int, dict[str, Any]],
+    *,
+    series: dict[int, dict[str, float]] | None = None,
+    kinds: dict[str, str] | None = None,
 ) -> None:
     from sqlalchemy import select
 
@@ -630,35 +418,37 @@ async def save_interface_telemetry(
     )
     existing = {row.if_index: row for row in existing_rows}
     now = datetime.now(UTC)
-    counters = {
-        "in_octets": INTERFACE_IN_BYTES,
-        "out_octets": INTERFACE_OUT_BYTES,
-        "in_errors": INTERFACE_IN_ERRORS,
-        "out_errors": INTERFACE_OUT_ERRORS,
-        "in_discards": INTERFACE_IN_DISCARDS,
-        "out_discards": INTERFACE_OUT_DISCARDS,
-        "crc_errors": INTERFACE_CRC_ERRORS,
-    }
+    site = device.site.code
+    series = series or {}
+    kinds = kinds or {}
     interface_changes: list[dict[str, Any]] = []
-    for if_index, data in interfaces.items():
+    current_names: set[str] = set()
+    for walk_index, data in interfaces.items():
         name = str(data["name"])
-        row = existing.get(if_index)
+        row = existing.get(walk_index)
         if row is not None and row.name != name:
             row = next((item for item in existing.values() if item.name == name), None)
-            if row is not None:
-                if_index = row.if_index
         is_new = row is None
         previous_oper = row.oper_status if row is not None else None
         previous_admin = row.admin_status if row is not None else None
         if row is None:
-            row = NetworkInterface(device_id=device.id, if_index=if_index, name=name)
+            row = NetworkInterface(
+                device_id=device.id, if_index=walk_index, name=name
+            )
             session.add(row)
         elif row.name != name:
-            _remove_interface_metrics(device, row.name)
-        row.name = name[:255] or f"if{if_index}"
-        row.alias = str(data["alias"])[:255] if data.get("alias") else None
+            telemetry.remove_interface(device.name, row.name, site)
+        row.name = name[:255] or f"if{walk_index}"
+        current_names.add(row.name)
+        description = data.get("description", data.get("alias"))
+        row.description = str(description)[:255] if description else None
         row.admin_status = _snmp_int(data.get("admin"))
         row.oper_status = _snmp_int(data.get("oper"))
+        speed_bps = _snmp_int(data.get("speed_bps"))
+        if speed_bps is None:
+            speed_mbps = _snmp_int(data.get("speed"))
+            speed_bps = speed_mbps * 1_000_000 if speed_mbps else None
+        row.speed_bps = speed_bps if speed_bps and speed_bps > 0 else None
         if not is_new and (
             previous_oper != row.oper_status or previous_admin != row.admin_status
         ):
@@ -666,84 +456,60 @@ async def save_interface_telemetry(
                 {
                     "device": device.name,
                     "device_id": str(device.public_id),
-                    "site": device.site.code,
+                    "site": site,
                     "interface": row.name,
                     "admin_status": row.admin_status,
                     "oper_status": row.oper_status,
                     "up": row.oper_status == 1,
                 }
             )
-        speed = _snmp_int(data.get("speed"))
-        row.link_speed_mbps = speed if speed and speed > 0 else None
-        interface_labels = (device.name, row.name, device.site.code)
-        INTERFACE_ADMIN_STATUS.labels(*interface_labels).set(
-            row.admin_status if row.admin_status is not None else NO_SAMPLE
+        telemetry.set_interface_gauge(
+            "interface_admin_status",
+            device.name,
+            row.name,
+            site,
+            float(row.admin_status) if row.admin_status is not None else NO_SAMPLE,
         )
-        INTERFACE_OPER_STATUS.labels(*interface_labels).set(
-            row.oper_status if row.oper_status is not None else NO_SAMPLE
+        telemetry.set_interface_gauge(
+            "interface_oper_status",
+            device.name,
+            row.name,
+            site,
+            float(row.oper_status) if row.oper_status is not None else NO_SAMPLE,
         )
-        INTERFACE_SPEED.labels(*interface_labels).set(
-            row.link_speed_mbps if row.link_speed_mbps is not None else NO_SAMPLE
+        effective_speed = row.speed_override_bps or row.speed_bps
+        telemetry.set_interface_gauge(
+            "interface_speed_bps",
+            device.name,
+            row.name,
+            site,
+            float(effective_speed) if effective_speed else NO_SAMPLE,
         )
-        elapsed = (
-            (now - row.last_polled_at).total_seconds()
-            if row.last_polled_at is not None
-            else 0
-        )
-        deltas: dict[str, int] = {}
-        for field, metric in counters.items():
+        for field, label in _COUNTER_LABELS.items():
             value = _snmp_int(data.get(field))
             if value is None:
                 continue
-            previous = getattr(row, f"last_{field}")
-            delta = _counter_delta(
-                value, previous, bits=64 if field.endswith("octets") else 32
+            telemetry.set_interface_counter(
+                label, device.name, row.name, site, float(value)
             )
-            deltas[field] = delta
-            child = metric.labels(device.name, row.name, device.site.code)
-            if delta:
-                child.inc(delta)
             setattr(row, f"last_{field}", value)
-
-        effective_speed = row.link_speed_override_mbps or row.link_speed_mbps
-        INTERFACE_EFFECTIVE_SPEED.labels(*interface_labels).set(
-            effective_speed if effective_speed is not None else NO_SAMPLE
-        )
-        if effective_speed and elapsed > 0:
-            in_utilization = (
-                deltas.get("in_octets", 0)
-                * 8
-                / elapsed
-                / (effective_speed * 1_000_000)
-            )
-            out_utilization = (
-                deltas.get("out_octets", 0)
-                * 8
-                / elapsed
-                / (effective_speed * 1_000_000)
-            )
-            INTERFACE_IN_LINK_UTILIZATION.labels(
-                *interface_labels
-            ).set(in_utilization)
-            INTERFACE_OUT_LINK_UTILIZATION.labels(
-                *interface_labels
-            ).set(out_utilization)
-            INTERFACE_IN_UTILIZATION_PERCENT.labels(*interface_labels).set(
-                in_utilization * 100
-            )
-            INTERFACE_OUT_UTILIZATION_PERCENT.labels(*interface_labels).set(
-                out_utilization * 100
-            )
-        else:
-            INTERFACE_IN_LINK_UTILIZATION.labels(*interface_labels).set(NO_SAMPLE)
-            INTERFACE_OUT_LINK_UTILIZATION.labels(*interface_labels).set(NO_SAMPLE)
-            INTERFACE_IN_UTILIZATION_PERCENT.labels(*interface_labels).set(NO_SAMPLE)
-            INTERFACE_OUT_UTILIZATION_PERCENT.labels(*interface_labels).set(NO_SAMPLE)
+        for label, series_value in series.get(walk_index, {}).items():
+            if label in _INTERFACE_MANAGED_LABELS:
+                continue
+            if kinds.get(label) == "counter":
+                telemetry.set_interface_counter(
+                    label, device.name, row.name, site, series_value
+                )
+            else:
+                telemetry.set_interface_gauge(
+                    label, device.name, row.name, site, series_value
+                )
         row.last_polled_at = now
-    for if_index, row in existing.items():
-        if if_index not in interfaces:
-            _remove_interface_metrics(device, row.name)
+    for row in existing.values():
+        if row.name not in current_names:
+            telemetry.remove_interface(device.name, row.name, site)
             await session.delete(row)
+    telemetry.retain_interfaces(device.name, site, current_names)
     await session.commit()
     for change in interface_changes:
         await events.publish_event("interface_status", change)
@@ -880,7 +646,12 @@ async def configured_check(device: Device) -> PingResult:
         device.check_type == DeviceCheckType.SNMP
         and profile.credential_type == CredentialType.SNMP_V2C
     ):
-        return await snmp_check(str(device.mgmt_ip), profile.port, secret)
+        return await snmp_check(
+            str(device.mgmt_ip),
+            profile.port,
+            secret,
+            timeout=device.ping_timeout_seconds,
+        )
     if (
         device.check_type == DeviceCheckType.SNMP
         and profile.credential_type == CredentialType.SNMP_V3
@@ -906,19 +677,35 @@ async def configured_check(device: Device) -> PingResult:
     raise RuntimeError("credential profile type does not match device check type")
 
 
-async def list_poll_targets(session: AsyncSession) -> list[Device]:
-    """Active devices with their sites and check credentials eagerly loaded."""
-    rows = await session.scalars(
+def _poll_target_query() -> Select[Device]:
+    return (
         select(Device)
         .where(Device.is_active.is_(True))
         .options(
             selectinload(Device.site),
             selectinload(Device.credential_profile),
+            selectinload(Device.ssh_credential_profile),
             selectinload(Device.parent),
         )
         .order_by(Device.id)
     )
-    return list(rows)
+
+
+async def list_poll_targets(session: AsyncSession) -> list[Device]:
+    """Active devices with their sites and check credentials eagerly loaded."""
+    return list(await session.scalars(_poll_target_query()))
+
+
+async def list_poll_schedule(
+    session: AsyncSession,
+) -> list[tuple[int, int]]:
+    """Active device ids and intervals, without loading relationships."""
+    rows = await session.execute(
+        select(Device.id, Device.poll_interval_seconds)
+        .where(Device.is_active.is_(True))
+        .order_by(Device.id)
+    )
+    return [(row.id, row.poll_interval_seconds) for row in rows]
 
 
 def _publish_parent_info(device: Device) -> None:
@@ -945,8 +732,17 @@ def _publish_parent_info(device: Device) -> None:
     _parent_labels[device.id] = (parent_name, parent_id)
 
 
+def _publish_thresholds(device: Device) -> None:
+    profile = _device_profile(device)
+    for key, metric in THRESHOLD_METRICS.items():
+        value = profile.thresholds.get(key)
+        if value is not None:
+            telemetry.set_device_gauge(metric, device.name, device.site.code, value)
+
+
 def _publish(device: Device, result: PingResult) -> None:
     labels = (device.name, device.site.code, str(device.public_id))
+    _publish_thresholds(device)
     DEVICE_UP.labels(*labels).set(1 if result.is_alive else 0)
     if result.is_alive:
         latency = result.avg_rtt if math.isfinite(result.avg_rtt) else NO_SAMPLE
@@ -996,7 +792,11 @@ async def poll_device(
     """Run one configured check, update metrics and `last_seen_at`."""
     try:
         if device.check_type == DeviceCheckType.PING_ONLY:
-            result = await pinger(str(device.mgmt_ip))
+            result = await pinger(
+                str(device.mgmt_ip),
+                device.ping_count,
+                device.ping_timeout_seconds,
+            )
         else:
             result = await configured_check(device)
     except Exception as exc:  # noqa: BLE001 - one bad device must not stop the cycle
@@ -1009,12 +809,15 @@ async def poll_device(
         result = PingResult(is_alive=False, avg_rtt=NO_SAMPLE, packet_loss=1.0)
 
     _publish(device, result)
+    snmp_device = _is_snmp_device(device)
+    if snmp_device:
+        _publish_snmp_up(device, 1 if result.is_alive else 0)
 
     if result.is_alive:
         device.last_seen_at = now or datetime.now(UTC)
         if device.check_type != DeviceCheckType.PING_ONLY:
             try:
-                collected = await get_collector(device.collector).collect(device)
+                collected = await collect_telemetry(device)
                 if collected.system is not None:
                     device.snmp_system_name = collected.system.name
                     device.snmp_system_description = collected.system.description
@@ -1027,79 +830,25 @@ async def poll_device(
                         session, device, collected.snapshots
                     )
                 if collected.interfaces:
-                    await save_interface_telemetry(
-                        session, device, collected.interfaces
-                    )
+                    if isinstance(collected, ProfileResult):
+                        await save_interface_telemetry(
+                            session,
+                            device,
+                            collected.interfaces,
+                            series=collected.interface_series,
+                            kinds=collected.interface_kinds,
+                        )
+                    else:
+                        await save_interface_telemetry(
+                            session, device, collected.interfaces
+                        )
                 await save_neighbors(session, device, collected.neighbors)
                 DEVICE_NEIGHBOR_COUNT.labels(
                     device.name, device.site.code
                 ).set(len(collected.neighbors))
-                DEVICE_CPU_USAGE.labels(device.name, device.site.code).set(
-                    device.cpu_usage_percent
-                    if device.cpu_usage_percent is not None
-                    else NO_SAMPLE
-                )
-                DEVICE_MEMORY_USAGE.labels(device.name, device.site.code).set(
-                    device.memory_used_bytes
-                    if device.memory_used_bytes is not None
-                    else NO_SAMPLE
-                )
-                DEVICE_MEMORY_TOTAL.labels(device.name, device.site.code).set(
-                    device.memory_total_bytes
-                    if device.memory_total_bytes is not None
-                    else NO_SAMPLE
-                )
-                DEVICE_UPTIME.labels(device.name, device.site.code).set(
-                    device.uptime_seconds
-                    if device.uptime_seconds is not None
-                    else NO_SAMPLE
-                )
-                DEVICE_DISK_USAGE.labels(device.name, device.site.code).set(
-                    device.disk_used_bytes
-                    if device.disk_used_bytes is not None
-                    else NO_SAMPLE
-                )
-                DEVICE_TEMPERATURE.labels(device.name, device.site.code).set(
-                    device.temperature_celsius
-                    if device.temperature_celsius is not None
-                    else NO_SAMPLE
-                )
-                DEVICE_VOLTAGE.labels(device.name, device.site.code).set(
-                    device.voltage_volts
-                    if device.voltage_volts is not None
-                    else NO_SAMPLE
-                )
-                DEVICE_FAN_SPEED.labels(device.name, device.site.code).set(
-                    device.fan_speed_rpm
-                    if device.fan_speed_rpm is not None
-                    else NO_SAMPLE
-                )
-                DEVICE_FANS_OK.labels(device.name, device.site.code).set(
-                    int(device.fans_ok)
-                    if device.fans_ok is not None
-                    else NO_SAMPLE
-                )
-                DEVICE_POWER_SUPPLIES_OK.labels(
-                    device.name, device.site.code
-                ).set(
-                    int(device.power_supplies_ok)
-                    if device.power_supplies_ok is not None
-                    else NO_SAMPLE
-                )
-                DEVICE_POWER_SUPPLIES_TOTAL.labels(
-                    device.name, device.site.code
-                ).set(
-                    device.power_supplies_total
-                    if device.power_supplies_total is not None
-                    else NO_SAMPLE
-                )
-                DEVICE_POWER_SUPPLIES_FAILED.labels(
-                    device.name, device.site.code
-                ).set(
-                    device.power_supplies_failed
-                    if device.power_supplies_failed is not None
-                    else NO_SAMPLE
-                )
+                _publish_device_telemetry(device, collected)
+                if snmp_device:
+                    _publish_snmp_up(device, 1)
                 if device.collector is CollectorType.MIKROTIK:
                     MIKROTIK_DHCP_LEASES.labels(
                         device.name, device.site.code
@@ -1116,13 +865,19 @@ async def poll_device(
                         else NO_SAMPLE
                     )
             except Exception as exc:  # noqa: BLE001 - telemetry must not stop polling
+                if snmp_device:
+                    # Publish before rollback: rollback expires the loaded site.
+                    _publish_snmp_up(device, 0)
+                name = device.name
                 await session.rollback()
                 logger.warning(
                     "SNMP telemetry error for %s: %s",
-                    device.name,
+                    name,
                     type(exc).__name__,
                 )
                 device.last_seen_at = now or datetime.now(UTC)
+                await session.commit()
+                await session.refresh(device, attribute_names=["site"])
         await session.commit()
         logger.debug(
             "Device check ok: %s rtt=%.1f ms loss=%.0f%%",
@@ -1137,27 +892,100 @@ async def poll_device(
     return result
 
 
+async def poll_device_by_id(
+    session_factory: async_sessionmaker[AsyncSession],
+    device_id: int,
+    pinger: Pinger = icmp_ping,
+    *,
+    now: datetime | None = None,
+) -> None:
+    """Load one device in its own session and poll it.
+
+    Runs as its own task so a slow device only ever occupies its own slot.
+    """
+    try:
+        async with session_factory() as session:
+            device = await session.scalar(
+                _poll_target_query().where(Device.id == device_id)
+            )
+            if device is None:
+                return
+            await poll_device(session, device, pinger, now=now)
+    except Exception:
+        logger.exception("Poll task failed for device id %s", device_id)
+
+
+async def due_device_ids(
+    session_factory: async_sessionmaker[AsyncSession],
+    last_polled: dict[int, float],
+    *,
+    now_monotonic: float | None = None,
+    exclude: set[int] | None = None,
+) -> list[int]:
+    """Claim and return the devices whose interval elapsed.
+
+    Claiming happens here, before any polling starts, so a later tick never
+    double-schedules the same device. `exclude` skips tasks still in flight.
+    """
+    current = time.monotonic() if now_monotonic is None else now_monotonic
+    exclude = exclude or set()
+
+    async with session_factory() as session:
+        schedule = await list_poll_schedule(session)
+
+    due = [
+        device_id
+        for device_id, interval in schedule
+        if device_id not in exclude
+        and (
+            (previous := last_polled.get(device_id)) is None
+            or current - previous >= interval
+        )
+    ]
+    for device_id in due:
+        last_polled[device_id] = current
+    return due
+
+
 async def poll_due_devices(
-    session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
     pinger: Pinger = icmp_ping,
     *,
     last_polled: dict[int, float] | None = None,
     now_monotonic: float | None = None,
     now: datetime | None = None,
+    max_concurrency: int | None = None,
 ) -> list[int]:
-    """Poll devices whose interval elapsed. Returns the polled device ids."""
-    last_polled = {} if last_polled is None else last_polled
-    current = time.monotonic() if now_monotonic is None else now_monotonic
+    """Poll every due device concurrently and wait for them. Returns the ids.
 
-    polled: list[int] = []
-    for device in await list_poll_targets(session):
-        previous = last_polled.get(device.id)
-        if previous is not None and current - previous < device.poll_interval_seconds:
-            continue
-        await poll_device(session, device, pinger, now=now)
-        last_polled[device.id] = current
-        polled.append(device.id)
-    return polled
+    Used by tests and one-shot runs; `run_poller` schedules the same tasks
+    without waiting so a hanging device cannot hold the tick loop.
+    """
+    last_polled = {} if last_polled is None else last_polled
+    due = await due_device_ids(
+        session_factory, last_polled, now_monotonic=now_monotonic
+    )
+    if not due:
+        return []
+
+    semaphore = asyncio.Semaphore(max_concurrency or _poll_concurrency())
+
+    async def poll_one(device_id: int) -> None:
+        async with semaphore:
+            await poll_device_by_id(
+                session_factory, device_id, pinger, now=now
+            )
+
+    await asyncio.gather(*(poll_one(device_id) for device_id in due))
+    return due
+
+
+def _poll_concurrency() -> int:
+    try:
+        value = int(os.getenv("WORKER_MAX_CONCURRENCY", "32"))
+    except ValueError:
+        return 32
+    return max(1, value)
 
 
 async def run_poller(
@@ -1166,27 +994,67 @@ async def run_poller(
     pinger: Pinger = icmp_ping,
     session_factory: async_sessionmaker[AsyncSession] = SessionLocal,
 ) -> None:
-    """Poll forever, checking for newly added devices every tick."""
+    """Poll forever, checking for newly added devices every tick.
+
+    Device checks run as background tasks, so one unreachable device with a
+    long timeout never delays a healthy one or the tick cadence.
+    """
     tick = tick_seconds or float(
         os.getenv("WORKER_TICK_SECONDS", str(DEFAULT_TICK_SECONDS))
     )
     last_polled: dict[int, float] = {}
+    in_flight: dict[int, asyncio.Task[None]] = {}
+    semaphore = asyncio.Semaphore(_poll_concurrency())
+    last_profile_signature = profile_signature()
     logger.info("Poller started (tick=%.1fs)", tick)
 
+    async def poll_one(device_id: int) -> None:
+        async with semaphore:
+            await poll_device_by_id(session_factory, device_id, pinger)
+
     while True:
-        try:
-            async with session_factory() as session:
-                polled = await poll_due_devices(
-                    session, pinger, last_polled=last_polled
+        current_signature = profile_signature()
+        if current_signature != last_profile_signature:
+            try:
+                load_profiles()
+                logger.info("Reloaded device profiles after file change")
+            except ProfileError:
+                logger.exception(
+                    "Profile reload failed; keeping the previous valid registry"
                 )
-            if polled:
-                logger.info("Polled %d device(s): %s", len(polled), polled)
+            last_profile_signature = current_signature
+        try:
+            for device_id, task in list(in_flight.items()):
+                if not task.done():
+                    continue
+                in_flight.pop(device_id)
+                if task.cancelled():
+                    continue
+                if (error := task.exception()) is not None:
+                    logger.error(
+                        "Poll task failed for device id %s: %s",
+                        device_id,
+                        type(error).__name__,
+                    )
+            due = await due_device_ids(
+                session_factory,
+                last_polled,
+                exclude=set(in_flight),
+            )
+            for device_id in due:
+                in_flight[device_id] = asyncio.create_task(poll_one(device_id))
+            if due:
+                logger.info("Scheduled %d device check(s): %s", len(due), due)
         except Exception:  # keep the worker alive across DB/network blips
             logger.exception("Poll cycle failed")
         await asyncio.sleep(tick)
 
 
 def main() -> None:
+    try:
+        load_profiles()
+    except ProfileError as exc:
+        raise SystemExit(f"profile configuration error: {exc}") from exc
     port = int(os.getenv("WORKER_METRICS_PORT", "9101"))
     start_http_server(port)
     logger.info("Worker metrics listening on :%d", port)

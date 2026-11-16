@@ -25,14 +25,25 @@ from app.models import (
     OsFamily,
     Site,
 )
+from app.profiles import BASELINE_PROFILE, get_registry
+from app.profiles.detection import detect_device_profile
 from app.schemas.common import Page
 from app.schemas.device_group import DeviceGroupCreate, DeviceGroupUpdate
 from app.schemas.interface import (
+    BandwidthRangeHours,
+    BandwidthSummary,
+    DeviceBandwidth,
     InterfaceMetrics,
+    InterfaceSummaryRead,
     LinkSpeedOverrideUpdate,
     NetworkInterfaceRead,
 )
 from app.schemas.metrics import MetricPoint
+from app.schemas.profiles import (
+    ProfileCoverageDevice,
+    ProfileCoverageEntry,
+    ProfileCoverageRead,
+)
 from app.schemas.site import SiteCreate, SiteUpdate
 from app.schemas.v1 import (
     CollectorV1,
@@ -46,7 +57,15 @@ from app.schemas.v1 import (
     NeighborV1Read,
     SiteV1Read,
 )
+from app.security import (
+    Principal,
+    require_admin,
+    require_authenticated,
+    require_operator,
+    require_viewer,
+)
 from app.services import prometheus
+from app.services.audit import record_audit
 
 router = APIRouter(prefix="/api/v1", tags=["v1"])
 
@@ -79,7 +98,10 @@ def _collector_from_v1(value: str) -> CollectorType:
 
 
 def _device_read(
-    device: Device, site_id: UUID, parent_id: UUID | None = None
+    device: Device,
+    site_id: UUID,
+    parent_id: UUID | None = None,
+    parent_name: str | None = None,
 ) -> DeviceV1Read:
     return DeviceV1Read(
         id=device.public_id,
@@ -91,11 +113,19 @@ def _device_read(
         device_type=device.device_type,
         check_type=device.check_type,
         credential_profile_id=device.credential_profile_id,
+        ssh_credential_profile_id=device.ssh_credential_profile_id,
         vendor=device.vendor,
         model=device.model,
         os_family=device.os_family,
         os_version=device.os_version,
+        serial_number=device.serial_number,
+        profile=device.profile,
+        profile_pinned=device.profile_pinned,
+        basic_metrics_only=device.basic_metrics_only,
+        ping_count=device.ping_count,
+        ping_timeout_seconds=device.ping_timeout_seconds,
         parent_device_id=parent_id,
+        parent_name=parent_name,
         active=device.is_active,
         cpu_usage_percent=device.cpu_usage_percent,
         memory_total_bytes=device.memory_total_bytes,
@@ -117,15 +147,17 @@ def _device_read(
     )
 
 
-async def _parent_public_id(
+async def _parent_ref(
     session: AsyncSession, device: Device
-) -> UUID | None:
+) -> tuple[UUID | None, str | None]:
     if device.parent_device_id is None:
-        return None
+        return None, None
     parent = await session.scalar(
         select(Device).where(Device.id == device.parent_device_id)
     )
-    return parent.public_id if parent is not None else None
+    if parent is None:
+        return None, None
+    return parent.public_id, parent.name
 
 
 async def _get_device(session: AsyncSession, public_id: UUID) -> Device | None:
@@ -199,14 +231,14 @@ async def _validate_device_check(
     check_type: DeviceCheckType,
     profile_id: int | None,
     collector: CollectorType,
-) -> None:
+) -> CredentialProfile | None:
     if check_type is DeviceCheckType.PING_ONLY:
         if profile_id is not None:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
                 "ping-only checks must not have a credential profile",
             )
-        return
+        return None
     if profile_id is None:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -232,6 +264,35 @@ async def _validate_device_check(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             "credential profile type does not match the device check type and collector",
         )
+    return profile
+
+
+async def _validate_ssh_profile(
+    session: AsyncSession,
+    check_type: DeviceCheckType,
+    profile_id: int | None,
+) -> CredentialProfile | None:
+    if profile_id is None:
+        return None
+    if check_type is not DeviceCheckType.SNMP:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "SSH collection requires an SNMP check type",
+        )
+    profile = await session.get(CredentialProfile, profile_id)
+    if profile is None:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "SSH credential profile not found"
+        )
+    if profile.credential_type not in {
+        CredentialType.SSH,
+        CredentialType.CISCO_SSH,
+    }:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "SSH collection requires an SSH credential profile",
+        )
+    return profile
 
 
 async def _build_device_read(
@@ -242,12 +303,75 @@ async def _build_device_read(
         raise HTTPException(
             status.HTTP_500_INTERNAL_SERVER_ERROR, "device site is missing"
         )
-    return _device_read(
-        device, site.public_id, await _parent_public_id(session, device)
+    parent_id, parent_name = await _parent_ref(session, device)
+    return _device_read(device, site.public_id, parent_id, parent_name)
+
+
+@router.get(
+    "/profiles/coverage",
+    response_model=ProfileCoverageRead,
+    dependencies=[Depends(require_viewer)],
+)
+async def profile_coverage(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> ProfileCoverageRead:
+    registry = get_registry()
+    entries = {
+        name: ProfileCoverageEntry(
+            name=name, known=True, device_count=0, devices=[]
+        )
+        for name in registry.profiles
+    }
+    unassigned: list[ProfileCoverageDevice] = []
+
+    rows = (
+        await session.execute(
+            select(Device, Site)
+            .join(Site, Device.site_id == Site.id)
+            .order_by(Device.name, Device.id)
+        )
+    ).all()
+    for device, site in rows:
+        item = ProfileCoverageDevice(
+            device_id=device.public_id,
+            name=device.name,
+            site_code=site.code,
+            profile=device.profile,
+            profile_pinned=device.profile_pinned,
+            basic_metrics_only=device.basic_metrics_only,
+        )
+        if device.profile is None:
+            unassigned.append(item)
+            continue
+        entry = entries.get(device.profile)
+        if entry is None:
+            entry = ProfileCoverageEntry(
+                name=device.profile, known=False, device_count=0, devices=[]
+            )
+            entries[device.profile] = entry
+        entry.devices.append(item)
+        entry.device_count += 1
+
+    return ProfileCoverageRead(
+        profiles=sorted(
+            entries.values(), key=lambda entry: (not entry.known, entry.name)
+        ),
+        unassigned=unassigned,
+        basic_metrics_only=[
+            item
+            for entry in entries.values()
+            for item in entry.devices
+            if item.basic_metrics_only
+        ]
+        + [item for item in unassigned if item.basic_metrics_only],
     )
 
 
-@router.get("/sites", response_model=Page[SiteV1Read])
+@router.get(
+    "/sites",
+    response_model=Page[SiteV1Read],
+    dependencies=[Depends(require_viewer)],
+)
 async def list_sites(
     session: Annotated[AsyncSession, Depends(get_session)],
     q: str | None = Query(default=None, max_length=120),
@@ -266,11 +390,15 @@ async def list_sites(
 
 
 @router.post(
-    "/sites", response_model=SiteV1Read, status_code=status.HTTP_201_CREATED
+    "/sites",
+    response_model=SiteV1Read,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_admin)],
 )
 async def create_site(
     payload: SiteCreate,
     session: Annotated[AsyncSession, Depends(get_session)],
+    principal: Annotated[Principal, Depends(require_authenticated)],
 ) -> SiteV1Read:
     try:
         site = await sites_crud.create_site(session, payload)
@@ -278,10 +406,24 @@ async def create_site(
         raise HTTPException(
             status.HTTP_409_CONFLICT, "a site with this code already exists"
         ) from None
+    record_audit(
+        session,
+        principal,
+        action="site.create",
+        target_type="site",
+        target_id=site.code,
+        summary=f"Created site {site.code}",
+        details={"code": site.code, "name": site.name},
+    )
+    await session.commit()
     return SiteV1Read.model_validate(site)
 
 
-@router.get("/sites/{site_id}", response_model=SiteV1Read)
+@router.get(
+    "/sites/{site_id}",
+    response_model=SiteV1Read,
+    dependencies=[Depends(require_viewer)],
+)
 async def get_site(
     site_id: UUID,
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -292,11 +434,16 @@ async def get_site(
     return SiteV1Read.model_validate(site)
 
 
-@router.patch("/sites/{site_id}", response_model=SiteV1Read)
+@router.patch(
+    "/sites/{site_id}",
+    response_model=SiteV1Read,
+    dependencies=[Depends(require_admin)],
+)
 async def update_site(
     site_id: UUID,
     payload: SiteUpdate,
     session: Annotated[AsyncSession, Depends(get_session)],
+    principal: Annotated[Principal, Depends(require_authenticated)],
 ) -> SiteV1Read:
     site = await _get_site(session, site_id)
     if site is None:
@@ -317,17 +464,41 @@ async def update_site(
         raise HTTPException(
             status.HTTP_409_CONFLICT, "a site with this code already exists"
         ) from None
+    record_audit(
+        session,
+        principal,
+        action="site.update",
+        target_type="site",
+        target_id=site.code,
+        summary=f"Updated site {site.code}",
+        details={"fields": sorted(changes)},
+    )
+    await session.commit()
     return SiteV1Read.model_validate(site)
 
 
-@router.delete("/sites/{site_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/sites/{site_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_admin)],
+)
 async def delete_site(
     site_id: UUID,
     session: Annotated[AsyncSession, Depends(get_session)],
+    principal: Annotated[Principal, Depends(require_authenticated)],
 ) -> None:
     site = await _get_site(session, site_id)
     if site is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "site not found")
+    record_audit(
+        session,
+        principal,
+        action="site.delete",
+        target_type="site",
+        target_id=site.code,
+        summary=f"Deleted site {site.code}",
+        details={"code": site.code, "name": site.name},
+    )
     try:
         await sites_crud.delete_site(session, site)
     except IntegrityError:
@@ -337,7 +508,11 @@ async def delete_site(
         ) from None
 
 
-@router.get("/groups", response_model=Page[DeviceGroupV1Read])
+@router.get(
+    "/groups",
+    response_model=Page[DeviceGroupV1Read],
+    dependencies=[Depends(require_viewer)],
+)
 async def list_groups(
     session: Annotated[AsyncSession, Depends(get_session)],
     q: str | None = Query(default=None, max_length=120),
@@ -359,10 +534,12 @@ async def list_groups(
     "/groups",
     response_model=DeviceGroupV1Read,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_admin)],
 )
 async def create_group(
     payload: DeviceGroupCreate,
     session: Annotated[AsyncSession, Depends(get_session)],
+    principal: Annotated[Principal, Depends(require_authenticated)],
 ) -> DeviceGroupV1Read:
     try:
         group = await groups_crud.create_group(session, payload)
@@ -370,10 +547,24 @@ async def create_group(
         raise HTTPException(
             status.HTTP_409_CONFLICT, "a group with this name already exists"
         ) from None
+    record_audit(
+        session,
+        principal,
+        action="group.create",
+        target_type="group",
+        target_id=group.name,
+        summary=f"Created group {group.name}",
+        details={"name": group.name},
+    )
+    await session.commit()
     return DeviceGroupV1Read.model_validate(group)
 
 
-@router.get("/groups/{group_id}", response_model=DeviceGroupV1Read)
+@router.get(
+    "/groups/{group_id}",
+    response_model=DeviceGroupV1Read,
+    dependencies=[Depends(require_viewer)],
+)
 async def get_group(
     group_id: UUID,
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -384,11 +575,16 @@ async def get_group(
     return DeviceGroupV1Read.model_validate(group)
 
 
-@router.patch("/groups/{group_id}", response_model=DeviceGroupV1Read)
+@router.patch(
+    "/groups/{group_id}",
+    response_model=DeviceGroupV1Read,
+    dependencies=[Depends(require_admin)],
+)
 async def update_group(
     group_id: UUID,
     payload: DeviceGroupUpdate,
     session: Annotated[AsyncSession, Depends(get_session)],
+    principal: Annotated[Principal, Depends(require_authenticated)],
 ) -> DeviceGroupV1Read:
     group = await _get_group(session, group_id)
     if group is None:
@@ -403,21 +599,49 @@ async def update_group(
         raise HTTPException(
             status.HTTP_409_CONFLICT, "a group with this name already exists"
         ) from None
+    record_audit(
+        session,
+        principal,
+        action="group.update",
+        target_type="group",
+        target_id=group.name,
+        summary=f"Updated group {group.name}",
+        details={"fields": sorted(payload.model_fields_set)},
+    )
+    await session.commit()
     return DeviceGroupV1Read.model_validate(group)
 
 
-@router.delete("/groups/{group_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/groups/{group_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_admin)],
+)
 async def delete_group(
     group_id: UUID,
     session: Annotated[AsyncSession, Depends(get_session)],
+    principal: Annotated[Principal, Depends(require_authenticated)],
 ) -> None:
     group = await _get_group(session, group_id)
     if group is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "group not found")
+    record_audit(
+        session,
+        principal,
+        action="group.delete",
+        target_type="group",
+        target_id=group.name,
+        summary=f"Deleted group {group.name}",
+        details={"name": group.name},
+    )
     await groups_crud.delete_group(session, group)
 
 
-@router.get("/devices", response_model=Page[DeviceV1Read])
+@router.get(
+    "/devices",
+    response_model=Page[DeviceV1Read],
+    dependencies=[Depends(require_viewer)],
+)
 async def list_devices(
     session: Annotated[AsyncSession, Depends(get_session)],
     site_id: UUID | None = None,
@@ -487,10 +711,12 @@ async def list_devices(
     "/devices",
     response_model=DeviceV1Read,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_operator)],
 )
 async def create_device(
     payload: DeviceV1Create,
     session: Annotated[AsyncSession, Depends(get_session)],
+    principal: Annotated[Principal, Depends(require_authenticated)],
 ) -> DeviceV1Read:
     site = await _get_site(session, payload.site_id)
     if site is None:
@@ -498,11 +724,14 @@ async def create_device(
     await _check_mac(session, payload.mac_address)
     parent_device_id = await _resolve_parent(session, payload.parent_device_id)
     collector_type = _collector_from_v1(payload.collector)
-    await _validate_device_check(
+    credential_profile = await _validate_device_check(
         session,
         payload.check_type,
         payload.credential_profile_id,
         collector_type,
+    )
+    await _validate_ssh_profile(
+        session, payload.check_type, payload.ssh_credential_profile_id
     )
     device = Device(
         site_id=site.id,
@@ -513,10 +742,18 @@ async def create_device(
         device_type=payload.device_type,
         check_type=payload.check_type,
         credential_profile_id=payload.credential_profile_id,
+        ssh_credential_profile_id=payload.ssh_credential_profile_id,
         vendor=payload.vendor,
         model=payload.model,
         os_family=payload.os_family,
         os_version=payload.os_version,
+        serial_number=payload.serial_number,
+        profile=payload.profile,
+        # A supplied profile is a manual pick; detection must not overwrite it.
+        profile_pinned=payload.profile is not None,
+        basic_metrics_only=payload.profile == BASELINE_PROFILE,
+        ping_count=payload.ping_count,
+        ping_timeout_seconds=payload.ping_timeout_seconds,
         parent_device_id=parent_device_id,
         is_active=payload.active,
     )
@@ -529,6 +766,33 @@ async def create_device(
         raise HTTPException(
             status.HTTP_409_CONFLICT, "device name or MAC address already exists"
         ) from None
+    if (
+        device.check_type is DeviceCheckType.SNMP
+        and device.profile is None
+        and credential_profile is not None
+    ):
+        detected = await detect_device_profile(
+            str(device.mgmt_ip), credential_profile
+        )
+        device.profile = detected.profile
+        device.basic_metrics_only = detected.basic_metrics_only
+        await session.commit()
+        await session.refresh(device)
+    record_audit(
+        session,
+        principal,
+        action="device.create",
+        target_type="device",
+        target_id=device.public_id,
+        summary=f"Created device {device.name}",
+        details={
+            "name": device.name,
+            "ip_address": str(device.mgmt_ip),
+            "collector": device.collector.value,
+            "check_type": device.check_type.value,
+        },
+    )
+    await session.commit()
     return await _build_device_read(session, device)
 
 
@@ -536,6 +800,7 @@ async def create_device(
     "/devices/status",
     response_model=list[DeviceV1Status],
     responses={502: {"model": ErrorResponse}},
+    dependencies=[Depends(require_viewer)],
 )
 async def list_device_status(
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -572,6 +837,7 @@ async def list_device_status(
     "/devices/{device_id}/status",
     response_model=DeviceV1Status,
     responses={502: {"model": ErrorResponse}},
+    dependencies=[Depends(require_viewer)],
 )
 async def get_device_status(
     device_id: UUID,
@@ -588,7 +854,11 @@ async def get_device_status(
         ) from exc
 
 
-@router.get("/devices/{device_id}", response_model=DeviceV1Read)
+@router.get(
+    "/devices/{device_id}",
+    response_model=DeviceV1Read,
+    dependencies=[Depends(require_viewer)],
+)
 async def get_device(
     device_id: UUID,
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -599,11 +869,16 @@ async def get_device(
     return await _build_device_read(session, device)
 
 
-@router.patch("/devices/{device_id}", response_model=DeviceV1Read)
+@router.patch(
+    "/devices/{device_id}",
+    response_model=DeviceV1Read,
+    dependencies=[Depends(require_operator)],
+)
 async def update_device(
     device_id: UUID,
     payload: DeviceV1Update,
     session: Annotated[AsyncSession, Depends(get_session)],
+    principal: Annotated[Principal, Depends(require_authenticated)],
 ) -> DeviceV1Read:
     device = await _get_device(session, device_id)
     if device is None:
@@ -618,6 +893,8 @@ async def update_device(
             "collector",
             "device_type",
             "check_type",
+            "ping_count",
+            "ping_timeout_seconds",
             "active",
         )
         if field in changes
@@ -638,11 +915,16 @@ async def update_device(
     collector_type = device.collector
     if "collector" in changes:
         collector_type = _collector_from_v1(changes["collector"])
-    await _validate_device_check(
+    credential_profile = await _validate_device_check(
         session,
         changes.get("check_type", device.check_type),
         changes.get("credential_profile_id", device.credential_profile_id),
         collector_type,
+    )
+    await _validate_ssh_profile(
+        session,
+        changes.get("check_type", device.check_type),
+        changes.get("ssh_credential_profile_id", device.ssh_credential_profile_id),
     )
     if "parent_device_id" in changes:
         device.parent_device_id = await _resolve_parent(
@@ -657,15 +939,40 @@ async def update_device(
         "model": "model",
         "os_family": "os_family",
         "os_version": "os_version",
+        "serial_number": "serial_number",
+        "profile": "profile",
+        "ping_count": "ping_count",
+        "ping_timeout_seconds": "ping_timeout_seconds",
         "active": "is_active",
         "device_type": "device_type",
         "check_type": "check_type",
         "credential_profile_id": "credential_profile_id",
+        "ssh_credential_profile_id": "ssh_credential_profile_id",
     }
     for source, target in field_map.items():
         if source in changes:
             value = changes[source]
             setattr(device, target, str(value) if source == "ip_address" else value)
+    if "profile" in changes:
+        # Setting a profile pins it; clearing it re-runs detection.
+        if device.profile is None:
+            device.profile_pinned = False
+            if (
+                device.check_type is DeviceCheckType.SNMP
+                and credential_profile is not None
+            ):
+                detected = await detect_device_profile(
+                    str(device.mgmt_ip), credential_profile
+                )
+                device.profile = detected.profile
+                device.basic_metrics_only = detected.basic_metrics_only
+            else:
+                device.basic_metrics_only = False
+        else:
+            device.profile_pinned = True
+            device.basic_metrics_only = (
+                device.profile == BASELINE_PROFILE
+            )
     if "collector" in changes:
         device.collector = collector_type
     try:
@@ -676,17 +983,41 @@ async def update_device(
         raise HTTPException(
             status.HTTP_409_CONFLICT, "device name or MAC address already exists"
         ) from None
+    record_audit(
+        session,
+        principal,
+        action="device.update",
+        target_type="device",
+        target_id=device.public_id,
+        summary=f"Updated device {device.name}",
+        details={"fields": sorted(payload.model_fields_set)},
+    )
+    await session.commit()
     return await _build_device_read(session, device)
 
 
-@router.delete("/devices/{device_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/devices/{device_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_admin)],
+)
 async def delete_device(
     device_id: UUID,
     session: Annotated[AsyncSession, Depends(get_session)],
+    principal: Annotated[Principal, Depends(require_authenticated)],
 ) -> None:
     device = await _get_device(session, device_id)
     if device is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "device not found")
+    record_audit(
+        session,
+        principal,
+        action="device.delete",
+        target_type="device",
+        target_id=device.public_id,
+        summary=f"Deleted device {device.name}",
+        details={"name": device.name, "ip_address": str(device.mgmt_ip)},
+    )
     await session.delete(device)
     await session.commit()
 
@@ -694,6 +1025,7 @@ async def delete_device(
 @router.get(
     "/devices/{device_id}/interfaces",
     response_model=list[NetworkInterfaceRead],
+    dependencies=[Depends(require_viewer)],
 )
 async def list_device_interfaces(
     device_id: UUID,
@@ -713,6 +1045,7 @@ async def list_device_interfaces(
 @router.get(
     "/devices/{device_id}/neighbors",
     response_model=list[NeighborV1Read],
+    dependencies=[Depends(require_viewer)],
 )
 async def list_device_neighbors(
     device_id: UUID,
@@ -734,110 +1067,80 @@ async def list_device_neighbors(
 
 
 @router.get(
-    "/devices/{device_id}/interfaces/metrics",
-    response_model=list[InterfaceMetrics],
+    "/devices/{device_id}/interfaces/summary",
+    response_model=list[InterfaceSummaryRead],
     responses={502: {"model": ErrorResponse}},
+    dependencies=[Depends(require_viewer)],
 )
-async def get_device_interfaces_metrics(
+async def list_device_interface_summary(
     device_id: UUID,
     session: Annotated[AsyncSession, Depends(get_session)],
-    range_hours: int = Query(default=24, ge=24, le=720),
-    step_seconds: int = Query(default=300, ge=30, le=3600),
-) -> list[InterfaceMetrics]:
-    if range_hours not in {24, 168, 720}:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "range_hours must be 24, 168, or 720",
-        )
+) -> list[InterfaceSummaryRead]:
     device = await _get_device(session, device_id)
     if device is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "device not found")
     site = await session.get(Site, device.site_id)
     if site is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "site not found")
-    interfaces = list(
+    rows = list(
         await session.scalars(
             select(NetworkInterface)
             .where(NetworkInterface.device_id == device.id)
             .order_by(NetworkInterface.if_index)
         )
     )
+    if not rows:
+        return []
     selector = f"device={json.dumps(device.name)},site={json.dumps(site.code)}"
-    rate_window = max(device.poll_interval_seconds * 2, 300)
-    queries = {
-        "in_bits_per_second": (
-            f"rate(interface_in_bytes_total{{{selector}}}[{rate_window}s]) * 8"
-        ),
-        "out_bits_per_second": (
-            f"rate(interface_out_bytes_total{{{selector}}}[{rate_window}s]) * 8"
-        ),
-        "in_errors_per_second": (
-            f"rate(interface_in_errors_total{{{selector}}}[{rate_window}s])"
-        ),
-        "out_errors_per_second": (
-            f"rate(interface_out_errors_total{{{selector}}}[{rate_window}s])"
-        ),
-        "crc_errors_per_second": (
-            f"rate(interface_crc_errors_total{{{selector}}}[{rate_window}s])"
-        ),
-        "in_discards_per_second": (
-            f"rate(interface_in_discards_total{{{selector}}}[{rate_window}s])"
-        ),
-        "out_discards_per_second": (
-            f"rate(interface_out_discards_total{{{selector}}}[{rate_window}s])"
-        ),
-        "in_utilization": f"interface_in_link_utilization_ratio{{{selector}}}",
-        "out_utilization": f"interface_out_link_utilization_ratio{{{selector}}}",
-        "in_utilization_percent": (
-            f"interface_in_utilization_percent{{{selector}}}"
-        ),
-        "out_utilization_percent": (
-            f"interface_out_utilization_percent{{{selector}}}"
-        ),
-    }
-    end = datetime.now(UTC)
-    start = end - timedelta(hours=range_hours)
     try:
-        values = await asyncio.gather(
-            *(
-                prometheus.query_range(
-                    query, start=start, end=end, step_seconds=step_seconds
-                )
-                for query in queries.values()
-            )
+        in_rate, out_rate, in_util, out_util = await asyncio.gather(
+            prometheus.query(f"interface_in_bits_per_second{{{selector}}}"),
+            prometheus.query(f"interface_out_bits_per_second{{{selector}}}"),
+            prometheus.query(
+                f"interface_in_utilization_ratio{{{selector}}} * 100"
+            ),
+            prometheus.query(
+                f"interface_out_utilization_ratio{{{selector}}} * 100"
+            ),
         )
     except prometheus.PrometheusError as exc:
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY, "Prometheus metrics are unavailable"
         ) from exc
-    by_interface = {
-        key: _range_points_by_interface(series)
-        for key, series in zip(queries, values, strict=True)
+    rates = {
+        "in_bits_per_second": _values_by_label(in_rate, "interface"),
+        "out_bits_per_second": _values_by_label(out_rate, "interface"),
+        "in_utilization_percent": _values_by_label(in_util, "interface"),
+        "out_utilization_percent": _values_by_label(out_util, "interface"),
     }
     return [
-        InterfaceMetrics(
+        InterfaceSummaryRead(
             interface_id=row.id,
             interface_name=row.name,
-            range_seconds=range_hours * 3600,
-            step_seconds=step_seconds,
-            **{
-                key: by_interface[key].get(row.name, [])
-                for key in queries
-            },
+            current_in_bits_per_second=rates["in_bits_per_second"].get(row.name),
+            current_out_bits_per_second=rates["out_bits_per_second"].get(
+                row.name
+            ),
+            in_utilization_percent=rates["in_utilization_percent"].get(row.name),
+            out_utilization_percent=rates["out_utilization_percent"].get(
+                row.name
+            ),
         )
-        for row in interfaces
+        for row in rows
     ]
 
 
 @router.patch(
     "/devices/{device_id}/interfaces/{interface_id}",
     response_model=NetworkInterfaceRead,
+    dependencies=[Depends(require_operator)],
 )
 async def update_device_interface(
     device_id: UUID,
     interface_id: int,
     payload: LinkSpeedOverrideUpdate,
     session: Annotated[AsyncSession, Depends(get_session)],
+    principal: Annotated[Principal, Depends(require_authenticated)],
 ) -> NetworkInterfaceRead:
     device = await _get_device(session, device_id)
     if device is None:
@@ -850,29 +1153,98 @@ async def update_device_interface(
     )
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "interface not found")
-    row.link_speed_override_mbps = payload.link_speed_override_mbps
+    row.speed_override_bps = payload.speed_override_bps
+    record_audit(
+        session,
+        principal,
+        action="device.interface_speed",
+        target_type="device",
+        target_id=device.public_id,
+        summary=f"Set speed override on {device.name} interface {row.name}",
+        details={
+            "interface": row.name,
+            "speed_override_bps": payload.speed_override_bps,
+        },
+    )
     await session.commit()
     await session.refresh(row)
     return NetworkInterfaceRead.model_validate(row)
 
 
 @router.get(
+    "/devices/{device_id}/bandwidth",
+    response_model=DeviceBandwidth,
+    responses={502: {"model": ErrorResponse}},
+    dependencies=[Depends(require_viewer)],
+)
+async def get_device_bandwidth(
+    device_id: UUID,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    range_hours: Annotated[BandwidthRangeHours, Query()] = BandwidthRangeHours.day,
+    step_seconds: Annotated[int, Query(ge=30, le=3600)] = 300,
+) -> DeviceBandwidth:
+    device = await _get_device(session, device_id)
+    if device is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "device not found")
+    site = await session.get(Site, device.site_id)
+    if site is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "site not found")
+    selector = f"device={json.dumps(device.name)},site={json.dumps(site.code)}"
+    in_total = f"sum(interface_in_bits_per_second{{{selector}}})"
+    out_total = f"sum(interface_out_bits_per_second{{{selector}}})"
+    speed = f"clamp_min(sum(interface_speed_bps{{{selector}}} > 0), 1)"
+    expressions = [
+        in_total,
+        out_total,
+        f"100 * {in_total} / {speed}",
+        f"100 * {out_total} / {speed}",
+    ]
+    end = datetime.now(UTC)
+    start = end - timedelta(hours=range_hours)
+    try:
+        values, summary = await asyncio.gather(
+            asyncio.gather(
+                *(
+                    prometheus.query_range(
+                        expression,
+                        start=start,
+                        end=end,
+                        step_seconds=step_seconds,
+                    )
+                    for expression in expressions
+                )
+            ),
+            _device_bandwidth_summary(selector, range_hours),
+        )
+    except prometheus.PrometheusError as exc:
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY, "Prometheus metrics are unavailable"
+        ) from exc
+    return DeviceBandwidth(
+        device_id=device.public_id,
+        range_seconds=range_hours * 3600,
+        step_seconds=step_seconds,
+        summary=summary,
+        in_bits_per_second=_range_points(values[0]),
+        out_bits_per_second=_range_points(values[1]),
+        in_utilization_percent=_range_points(values[2]),
+        out_utilization_percent=_range_points(values[3]),
+    )
+
+
+@router.get(
     "/devices/{device_id}/interfaces/{interface_id}/metrics",
     response_model=InterfaceMetrics,
     responses={502: {"model": ErrorResponse}},
+    dependencies=[Depends(require_viewer)],
 )
 async def get_device_interface_metrics(
     device_id: UUID,
     interface_id: int,
     session: Annotated[AsyncSession, Depends(get_session)],
-    range_hours: int = Query(default=24, ge=24, le=720),
-    step_seconds: int = Query(default=300, ge=30, le=3600),
+    range_hours: Annotated[BandwidthRangeHours, Query()] = BandwidthRangeHours.day,
+    step_seconds: Annotated[int, Query(ge=30, le=3600)] = 300,
 ) -> InterfaceMetrics:
-    if range_hours not in {24, 168, 720}:
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "range_hours must be 24, 168, or 720",
-        )
     device = await _get_device(session, device_id)
     if device is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "device not found")
@@ -894,12 +1266,8 @@ async def get_device_interface_metrics(
     )
     rate_window = max(device.poll_interval_seconds * 2, 300)
     queries = {
-        "in_bits_per_second": (
-            f"rate(interface_in_bytes_total{{{selector}}}[{rate_window}s]) * 8"
-        ),
-        "out_bits_per_second": (
-            f"rate(interface_out_bytes_total{{{selector}}}[{rate_window}s]) * 8"
-        ),
+        "in_bits_per_second": f"interface_in_bits_per_second{{{selector}}}",
+        "out_bits_per_second": f"interface_out_bits_per_second{{{selector}}}",
         "in_errors_per_second": (
             f"rate(interface_in_errors_total{{{selector}}}[{rate_window}s])"
         ),
@@ -907,7 +1275,7 @@ async def get_device_interface_metrics(
             f"rate(interface_out_errors_total{{{selector}}}[{rate_window}s])"
         ),
         "crc_errors_per_second": (
-            f"rate(interface_crc_errors_total{{{selector}}}[{rate_window}s])"
+            f"rate(interface_in_crc_errors_total{{{selector}}}[{rate_window}s])"
         ),
         "in_discards_per_second": (
             f"rate(interface_in_discards_total{{{selector}}}[{rate_window}s])"
@@ -915,25 +1283,26 @@ async def get_device_interface_metrics(
         "out_discards_per_second": (
             f"rate(interface_out_discards_total{{{selector}}}[{rate_window}s])"
         ),
-        "in_utilization": f"interface_in_link_utilization_ratio{{{selector}}}",
-        "out_utilization": f"interface_out_link_utilization_ratio{{{selector}}}",
         "in_utilization_percent": (
-            f"interface_in_utilization_percent{{{selector}}}"
+            f"interface_in_utilization_ratio{{{selector}}} * 100"
         ),
         "out_utilization_percent": (
-            f"interface_out_utilization_percent{{{selector}}}"
+            f"interface_out_utilization_ratio{{{selector}}} * 100"
         ),
     }
     end = datetime.now(UTC)
     start = end - timedelta(hours=range_hours)
     try:
-        values = await asyncio.gather(
-            *(
-                prometheus.query_range(
-                    query, start=start, end=end, step_seconds=step_seconds
+        values, summary = await asyncio.gather(
+            asyncio.gather(
+                *(
+                    prometheus.query_range(
+                        query, start=start, end=end, step_seconds=step_seconds
+                    )
+                    for query in queries.values()
                 )
-                for query in queries.values()
-            )
+            ),
+            _link_bandwidth_summary(selector, range_hours),
         )
     except prometheus.PrometheusError as exc:
         raise HTTPException(
@@ -947,6 +1316,7 @@ async def get_device_interface_metrics(
         interface_name=row.name,
         range_seconds=range_hours * 3600,
         step_seconds=step_seconds,
+        summary=summary,
         **result,
     )
 
@@ -982,6 +1352,84 @@ def _first_value(result: list[dict[str, Any]]) -> float | None:
         if math.isfinite(value):
             return value
     return None
+
+
+def _values_by_label(
+    result: list[dict[str, Any]], label: str
+) -> dict[str, float]:
+    values: dict[str, float] = {}
+    for series in result:
+        metric = series.get("metric")
+        sample = series.get("value")
+        if not isinstance(metric, dict) or not isinstance(sample, list):
+            continue
+        name = metric.get(label)
+        if not isinstance(name, str) or len(sample) < 2:
+            continue
+        try:
+            value = float(sample[1])
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(value):
+            values[name] = value
+    return values
+
+
+async def _link_bandwidth_summary(
+    selector: str, range_hours: int
+) -> BandwidthSummary:
+    window = f"{range_hours}h"
+    in_now, out_now, in_util, out_util, peak_in, peak_out = await asyncio.gather(
+        prometheus.query(f"interface_in_bits_per_second{{{selector}}}"),
+        prometheus.query(f"interface_out_bits_per_second{{{selector}}}"),
+        prometheus.query(
+            f"interface_in_utilization_ratio{{{selector}}} * 100"
+        ),
+        prometheus.query(
+            f"interface_out_utilization_ratio{{{selector}}} * 100"
+        ),
+        prometheus.query(
+            f"max_over_time(interface_in_bits_per_second{{{selector}}}[{window}])"
+        ),
+        prometheus.query(
+            f"max_over_time(interface_out_bits_per_second{{{selector}}}[{window}])"
+        ),
+    )
+    return BandwidthSummary(
+        current_in_bits_per_second=_first_value(in_now),
+        current_out_bits_per_second=_first_value(out_now),
+        peak_in_bits_per_second=_first_value(peak_in),
+        peak_out_bits_per_second=_first_value(peak_out),
+        current_in_utilization_percent=_first_value(in_util),
+        current_out_utilization_percent=_first_value(out_util),
+    )
+
+
+async def _device_bandwidth_summary(
+    selector: str, range_hours: int
+) -> BandwidthSummary:
+    window = f"{range_hours}h"
+    in_total = f"sum(interface_in_bits_per_second{{{selector}}})"
+    out_total = f"sum(interface_out_bits_per_second{{{selector}}})"
+    speed = f"clamp_min(sum(interface_speed_bps{{{selector}}} > 0), 1)"
+    in_util = f"100 * {in_total} / {speed}"
+    out_util = f"100 * {out_total} / {speed}"
+    in_now, out_now, util_in, util_out, peak_in, peak_out = await asyncio.gather(
+        prometheus.query(in_total),
+        prometheus.query(out_total),
+        prometheus.query(in_util),
+        prometheus.query(out_util),
+        prometheus.query(f"max_over_time(({in_total})[{window}:5m])"),
+        prometheus.query(f"max_over_time(({out_total})[{window}:5m])"),
+    )
+    return BandwidthSummary(
+        current_in_bits_per_second=_first_value(in_now),
+        current_out_bits_per_second=_first_value(out_now),
+        peak_in_bits_per_second=_first_value(peak_in),
+        peak_out_bits_per_second=_first_value(peak_out),
+        current_in_utilization_percent=_first_value(util_in),
+        current_out_utilization_percent=_first_value(util_out),
+    )
 
 
 async def _device_status(device: Device) -> DeviceV1Status:
@@ -1024,25 +1472,11 @@ def _range_points(
     return points
 
 
-def _range_points_by_interface(
-    result: list[dict[str, Any]],
-) -> dict[str, list[MetricPoint]]:
-    grouped: dict[str, list[dict[str, Any]]] = {}
-    for series in result:
-        metric = series.get("metric")
-        interface = metric.get("interface") if isinstance(metric, dict) else None
-        if isinstance(interface, str):
-            grouped.setdefault(interface, []).append(series)
-    return {
-        interface: _range_points(series)
-        for interface, series in grouped.items()
-    }
-
-
 @router.get(
     "/devices/{device_id}/metrics",
     response_model=DeviceMetricSeries,
     responses={502: {"model": ErrorResponse}},
+    dependencies=[Depends(require_viewer)],
 )
 async def get_device_metrics(
     device_id: UUID,

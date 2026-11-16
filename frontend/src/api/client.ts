@@ -1,8 +1,19 @@
 import createClient from "openapi-fetch";
+import { getAccessToken } from "../auth/token";
 import type { components, paths } from "./schema";
 
 /** Typed client generated from the FastAPI OpenAPI document. */
-export const api = createClient<paths>({ baseUrl: "" });
+export const api = createClient<paths>({
+  baseUrl: (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "",
+});
+
+api.use({
+  onRequest({ request }) {
+    const token = getAccessToken();
+    if (token) request.headers.set("Authorization", `Bearer ${token}`);
+    return request;
+  },
+});
 
 export type DeviceDetail = components["schemas"]["DeviceDetail"];
 export type DeviceRead = components["schemas"]["DeviceRead"];
@@ -30,6 +41,11 @@ export type DeviceV1Status = components["schemas"]["DeviceV1Status"];
 export type DeviceMetricSeries = components["schemas"]["DeviceMetricSeries"];
 export type CollectorV1 = components["schemas"]["DeviceV1Read"]["collector"];
 export type InterfaceMetrics = components["schemas"]["InterfaceMetrics"];
+export type InterfaceSummary = components["schemas"]["InterfaceSummaryRead"];
+export type BandwidthRangeHours =
+  components["schemas"]["BandwidthRangeHours"];
+export type BandwidthSummary = components["schemas"]["BandwidthSummary"];
+export type DeviceBandwidth = components["schemas"]["DeviceBandwidth"];
 export type NetworkInterface = components["schemas"]["NetworkInterfaceRead"];
 export type AlertEvent = components["schemas"]["AlertEventRead"];
 export type MaintenanceWindow = components["schemas"]["MaintenanceWindowRead"];
@@ -37,6 +53,10 @@ export type MaintenanceWindowCreate =
   components["schemas"]["MaintenanceWindowCreate"];
 export type SyslogEvent = components["schemas"]["SyslogEventRead"];
 export type DeviceGroupV1 = components["schemas"]["DeviceGroupV1Read"];
+export type ProfileCoverage = components["schemas"]["ProfileCoverageRead"];
+export type AuditLogEntry = components["schemas"]["AuditLogRead"];
+export type ProfileFileSummary = components["schemas"]["ProfileFileSummary"];
+export type ProfileFileRead = components["schemas"]["ProfileFileRead"];
 
 export const DEVICE_TYPES: DeviceType[] = [
   "router",
@@ -60,6 +80,7 @@ export const OS_FAMILIES: OsFamily[] = [
   "iosxe",
   "nxos",
   "linux",
+  "other",
 ];
 
 export function formatOsFamily(family: OsFamily | null | undefined): string {
@@ -74,6 +95,8 @@ export function formatOsFamily(family: OsFamily | null | undefined): string {
       return "Cisco NX-OS";
     case "linux":
       return "Linux";
+    case "other":
+      return "Other";
     default:
       return "Not recorded";
   }
@@ -144,4 +167,94 @@ export function formatLatency(value: number | null | undefined): string {
 
 export function formatLoss(value: number | null | undefined): string {
   return value == null ? "—" : `${(value * 100).toFixed(0)}%`;
+}
+
+/** Only ICMP ping checks produce real packet-loss data. */
+export function showsPacketLoss(checkType: CheckType | null | undefined): boolean {
+  return checkType === "ping_only";
+}
+
+/** Prefer the Up interface carrying traffic, then an Up Wi-Fi adapter. */
+export function autoBandwidthInterface<
+  T extends Pick<
+    NetworkInterface,
+    "id" | "name" | "description" | "oper_status"
+  >,
+>(
+  interfaces: readonly T[],
+  trafficById: ReadonlyMap<number, number> = new Map(),
+): T | null {
+  const candidates = interfaces.filter(
+    (item) =>
+      item.oper_status === 1 &&
+      !/loopback/i.test(`${item.name} ${item.description ?? ""}`),
+  );
+  if (candidates.length === 0) return interfaces[0] ?? null;
+
+  const traffic = (item: T) => trafficById.get(item.id) ?? 0;
+  const busiest = candidates
+    .filter((item) => traffic(item) > 0)
+    .reduce<T | null>(
+      (best, item) =>
+        best == null || traffic(item) > traffic(best) ? item : best,
+      null,
+    );
+  if (busiest) return busiest;
+
+  const wifi = candidates.find(
+    (item) =>
+      item.name.startsWith("wireless_") ||
+      /^wi[\s-]?fi\b/i.test(item.description?.trim() ?? ""),
+  );
+  return wifi ?? candidates[0];
+}
+
+/** Rates are shown in Mbps so device views match the Grafana panels. */
+export function formatMbps(value: number | null | undefined): string {
+  return value == null || !Number.isFinite(value)
+    ? "—"
+    : `${(value / 1_000_000).toFixed(2)} Mbps`;
+}
+
+export function formatPercent(
+  value: number | null | undefined,
+  digits = 1,
+): string {
+  return value == null || !Number.isFinite(value)
+    ? "—"
+    : `${value.toFixed(digits)}%`;
+}
+
+/** Highest port utilization on a device, for the switch summary tiles. */
+export function peakUtilization(
+  rows: readonly Pick<
+    InterfaceSummary,
+    "in_utilization_percent" | "out_utilization_percent"
+  >[],
+): number | null {
+  let peak: number | null = null;
+  for (const row of rows) {
+    for (const value of [
+      row.in_utilization_percent,
+      row.out_utilization_percent,
+    ]) {
+      if (value == null || !Number.isFinite(value)) continue;
+      if (peak == null || value > peak) peak = value;
+    }
+  }
+  return peak;
+}
+
+/** Keep only the fields an edit actually changed so untouched values stay unpinned. */
+export function changedDeviceFields(
+  body: Partial<DeviceV1Create>,
+  current: Partial<Record<keyof DeviceV1Create, unknown>>,
+): DeviceV1Update {
+  const changed: Record<string, unknown> = {};
+  for (const field of Object.keys(body) as (keyof DeviceV1Create)[]) {
+    if (body[field] !== current[field]) {
+      changed[field] = body[field];
+    }
+  }
+  return changed as DeviceV1Update;
 }

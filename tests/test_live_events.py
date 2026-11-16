@@ -1,13 +1,17 @@
 """Live event publishing (worker transitions) and WebSocket scoping/auth."""
 
+import asyncio
+import json
 from uuid import uuid4
 
 import pytest
 from app import worker
+from app.api.routes import alerts as alerts_module
 from app.api.routes.alerts import _ws_matches
 from app.main import app
 from app.models import Device, Site
 from app.worker import PingResult, _publish_device_status, save_interface_telemetry
+from conftest import TEST_ADMIN_TOKEN
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -23,10 +27,76 @@ def test_ws_matches_site_and_device_scopes():
     assert _ws_matches(event, None, "edge-rtr2") is False
 
 
-def test_websocket_rejects_invalid_token(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("WS_AUTH_TOKEN", "correct-token")
+class FakePubSub:
+    def __init__(self, messages: list[str]) -> None:
+        self._messages = messages
 
-    with TestClient(app) as client:
+    async def subscribe(self, _channel: str) -> None:
+        return None
+
+    async def unsubscribe(self, _channel: str) -> None:
+        return None
+
+    async def aclose(self) -> None:
+        return None
+
+    async def get_message(
+        self, ignore_subscribe_messages: bool = True, timeout: float = 1.0
+    ) -> dict[str, str] | None:
+        if self._messages:
+            return {"data": self._messages.pop(0)}
+        await asyncio.sleep(0.01)
+        return None
+
+
+class FakeRedis:
+    def __init__(self, messages: list[str]) -> None:
+        self.pubsub_instance = FakePubSub(messages)
+
+    def pubsub(self) -> FakePubSub:
+        return self.pubsub_instance
+
+
+def test_websocket_streams_only_matching_events(monkeypatch: pytest.MonkeyPatch):
+    messages = [
+        json.dumps({"type": "device_status", "device": "edge-rtr2", "site": "DR"}),
+        json.dumps(
+            {
+                "type": "device_status",
+                "device": "core-rtr1",
+                "device_id": "uuid-1",
+                "site": "HQ",
+                "up": False,
+            }
+        ),
+        json.dumps({"type": "device_status", "device": "core-rtr2", "site": "HQ"}),
+    ]
+
+    async def fake_get_redis() -> FakeRedis:
+        return FakeRedis(messages)
+
+    monkeypatch.setattr(alerts_module.events, "get_redis", fake_get_redis)
+
+    client = TestClient(app)
+    try:
+        with client.websocket_connect(
+            "/api/v1/ws/events?site=HQ",
+            subprotocols=["bearer", TEST_ADMIN_TOKEN],
+        ) as socket:
+            event = socket.receive_json()
+            while event["type"] == "heartbeat":
+                event = socket.receive_json()
+    finally:
+        client.close()
+
+    assert event["type"] == "device_status"
+    assert event["device"] == "core-rtr1"
+    assert event["up"] is False
+
+
+def test_websocket_rejects_missing_or_invalid_token():
+    client = TestClient(app)
+    try:
         with (
             pytest.raises(WebSocketDisconnect) as missing,
             client.websocket_connect("/api/v1/ws/events"),
@@ -36,10 +106,14 @@ def test_websocket_rejects_invalid_token(monkeypatch: pytest.MonkeyPatch):
 
         with (
             pytest.raises(WebSocketDisconnect) as wrong,
-            client.websocket_connect("/api/v1/ws/events?token=wrong-token"),
+            client.websocket_connect(
+                "/api/v1/ws/events", subprotocols=["bearer", "wrong-token"]
+            ),
         ):
             pass
         assert wrong.value.code == 4401
+    finally:
+        client.close()
 
 
 async def test_device_status_publishes_only_on_transition(
@@ -104,10 +178,10 @@ async def test_interface_telemetry_publishes_admin_or_oper_changes(
 
     base = {
         "name": "Gi0/1",
-        "alias": "uplink",
+        "description": "uplink",
         "admin": 1,
         "oper": 1,
-        "speed": 1000,
+        "speed_bps": 1_000_000_000,
         "in_octets": 100,
         "out_octets": 100,
         "in_errors": 0,

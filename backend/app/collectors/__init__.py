@@ -9,7 +9,11 @@ from app.collectors.base import (
     NeighborData,
     SystemInfo,
 )
-from app.collectors.registry import get_collector
+from app.collectors.registry import (
+    collector_names,
+    get_collector,
+    register_collector,
+)
 
 __all__ = [
     "BaseCollector",
@@ -19,5 +23,7 @@ __all__ = [
     "InterfaceData",
     "NeighborData",
     "SystemInfo",
+    "collector_names",
     "get_collector",
+    "register_collector",
 ]

@@ -57,6 +57,29 @@ jobs:
       - name: Check migrations match models
         run: uv run alembic -c backend/alembic.ini check
 
+      - name: Check Prometheus rules
+        run: docker run --rm -v "$PWD:/work" -w /work --entrypoint promtool prom/prometheus:v3.5.0 check rules deploy/prometheus/alerts.yml
+
+      - name: Test Prometheus rules
+        run: docker run --rm -v "$PWD:/work" -w /work --entrypoint promtool prom/prometheus:v3.5.0 test rules tests/promtool/alerts_test.yml
+
+      - name: Check Alertmanager config
+        run: >
+          docker run --rm
+          -e ALERTMANAGER_CHECK_CONFIG=1
+          -e ALERTMANAGER_TEMPLATE=/etc/alertmanager/alertmanager.yml
+          -e SMTP_SMARTHOST=localhost:25
+          -e SMTP_USERNAME=
+          -e SMTP_PASSWORD=
+          -e SMTP_REQUIRE_TLS=false
+          -e ALERT_EMAIL_FROM=mgkk@example.invalid
+          -e ALERT_EMAIL_TO=ops@example.invalid
+          -e TELEGRAM_BOT_TOKEN=123456789:REPLACE
+          -e TELEGRAM_CHAT_ID=123456789
+          -e ALERT_WEBHOOK_URL=http://api:8000/api/v1/alerts/webhook
+          -v "$PWD/deploy/alertmanager:/etc/alertmanager:ro"
+          --entrypoint /bin/sh prom/alertmanager:v0.28.1 /etc/alertmanager/entrypoint.sh
+
       - name: Test backend
         run: uv run pytest
 

@@ -23,6 +23,33 @@ services:
       - lab
       - cisco-lab
 
+  syslog:
+    networks:
+      default:
+      cisco-lab:
+        ipv4_address: 172.31.50.3
+
+  traps:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["python", "-m", "app.traps"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-mgkk}:${POSTGRES_PASSWORD:-local-dev-password}@postgres:5432/${POSTGRES_DB:-mgkk}
+      ALERTMANAGER_URL: http://alertmanager:9093
+      TRAP_PORT: 162
+      TRAP_SNMP_COMMUNITY: ${LAB_TRAP_SNMP_COMMUNITY:-}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    networks:
+      default:
+      cisco-lab:
+        ipv4_address: 172.31.50.2
+    restart: unless-stopped
+
   snmp-lab:
     build:
       context: ./deploy/lab/snmpd

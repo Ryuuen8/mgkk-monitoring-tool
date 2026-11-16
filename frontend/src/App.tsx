@@ -1,13 +1,25 @@
 import { lazy, Suspense, useEffect, useState } from "react";
+import { useAuth } from "./auth/context";
 import AlertsCenter from "./components/AlertsCenter";
+import AuditLog from "./components/AuditLog";
 import CredentialProfiles from "./components/CredentialProfiles";
 import DeviceFormV1 from "./components/DeviceFormV1";
 import DeviceInventoryV1 from "./components/DeviceInventoryV1";
+import ProfileCoverage from "./components/ProfileCoverage";
+import ProfilesAdmin from "./components/ProfilesAdmin";
 import UiGuide from "./components/UiGuide";
 
 const DeviceDetailV1 = lazy(() => import("./components/DeviceDetailV1"));
 
-type Tab = "overview" | "devices" | "alerts" | "credentials" | "guide";
+type Tab =
+  | "overview"
+  | "devices"
+  | "alerts"
+  | "credentials"
+  | "audit"
+  | "profiles"
+  | "coverage"
+  | "guide";
 
 type DeviceRoute =
   | { view: "list" }
@@ -18,6 +30,7 @@ type DeviceRoute =
 type ApiStatus = "checking" | "online" | "offline";
 
 function App() {
+  const { user, role, logout } = useAuth();
   const [activeTab, setActiveTab] = useState<Tab>("devices");
   const [route, setRoute] = useState<DeviceRoute>({ view: "list" });
   const [refreshToken, setRefreshToken] = useState(0);
@@ -64,6 +77,29 @@ function App() {
     online: "Operational",
     offline: "Unavailable",
   }[apiStatus];
+  const isAdmin = role === "admin";
+  const canOperate = role === "admin" || role === "operator";
+  const username =
+    (user?.profile.preferred_username as string | undefined) ??
+    (user?.profile.name as string | undefined) ??
+    "Signed in";
+
+  if (!role) {
+    return (
+      <main className="auth-screen">
+        <p className="eyebrow">MGKK / MONITOR</p>
+        <h1>No monitoring role assigned</h1>
+        <p className="subtitle">
+          Your account signed in, but it is not in MGKK-Admins,
+          MGKK-Operators, or MGKK-Viewers. Ask an administrator to add you to a
+          group.
+        </p>
+        <button className="button" onClick={logout} type="button">
+          Sign out
+        </button>
+      </main>
+    );
+  }
 
   return (
     <main className="dashboard">
@@ -82,9 +118,18 @@ function App() {
             MGKK<span className="brand-light"> / MONITOR</span>
           </span>
         </a>
-        <span className="environment">
-          <span className="environment-dot" /> NETWORK OPERATIONS
-        </span>
+        <div className="topbar-account">
+          <span className="environment">
+            <span className="environment-dot" /> NETWORK OPERATIONS
+          </span>
+          <span className="account">
+            <span className="account-name">{username}</span>
+            <span className={`role-badge role-${role}`}>{role}</span>
+          </span>
+          <button className="button button-quiet" onClick={logout} type="button">
+            Sign out
+          </button>
+        </div>
       </header>
 
       <nav className="tabs" aria-label="Dashboard tabs">
@@ -106,11 +151,35 @@ function App() {
         >
           Alerts
         </button>
+        {isAdmin && (
+          <button
+            className={`tab ${activeTab === "credentials" ? "tab-active" : ""}`}
+            onClick={() => setActiveTab("credentials")}
+          >
+            Credentials
+          </button>
+        )}
+        {isAdmin && (
+          <button
+            className={`tab ${activeTab === "audit" ? "tab-active" : ""}`}
+            onClick={() => setActiveTab("audit")}
+          >
+            Audit
+          </button>
+        )}
+        {isAdmin && (
+          <button
+            className={`tab ${activeTab === "profiles" ? "tab-active" : ""}`}
+            onClick={() => setActiveTab("profiles")}
+          >
+            Profiles
+          </button>
+        )}
         <button
-          className={`tab ${activeTab === "credentials" ? "tab-active" : ""}`}
-          onClick={() => setActiveTab("credentials")}
+          className={`tab ${activeTab === "coverage" ? "tab-active" : ""}`}
+          onClick={() => setActiveTab("coverage")}
         >
-          Credentials
+          Coverage
         </button>
         <button
           className={`tab ${activeTab === "guide" ? "tab-active" : ""}`}
@@ -175,20 +244,21 @@ function App() {
           {route.view === "list" && (
             <DeviceInventoryV1
               refreshToken={refreshToken}
+              canManage={canOperate}
               onAdd={() => setRoute({ view: "add" })}
               onOpen={(id) => setRoute({ view: "detail", id })}
               onEdit={(id) => setRoute({ view: "edit", id })}
               onDeleted={handleDeleted}
             />
           )}
-          {route.view === "add" && (
+          {route.view === "add" && canOperate && (
             <DeviceFormV1
               onSaved={handleSaved}
               onCancel={() => setRoute({ view: "list" })}
             />
           )}
 
-          {route.view === "edit" && (
+          {route.view === "edit" && canOperate && (
             <DeviceFormV1
               deviceId={route.id}
               onSaved={handleSaved}
@@ -202,8 +272,10 @@ function App() {
             >
               <DeviceDetailV1
                 deviceId={route.id}
+                canManage={canOperate}
                 onBack={() => setRoute({ view: "list" })}
                 onEdit={(id) => setRoute({ view: "edit", id })}
+                onCoverage={() => setActiveTab("coverage")}
               />
             </Suspense>
           )}
@@ -211,17 +283,30 @@ function App() {
       )}
       {activeTab === "alerts" && (
         <AlertsCenter
+          canOperate={canOperate}
           onOpenDevice={(id) => {
             setActiveTab("devices");
             setRoute({ view: "detail", id });
           }}
         />
       )}
-      {activeTab === "credentials" && (
+      {activeTab === "credentials" && isAdmin && (
         <CredentialProfiles onDevices={showDevices} />
+      )}
+      {activeTab === "audit" && isAdmin && <AuditLog />}
+      {activeTab === "profiles" && isAdmin && <ProfilesAdmin />}
+      {activeTab === "coverage" && (
+        <ProfileCoverage
+          onOpenDevice={(id) => {
+            setActiveTab("devices");
+            setRoute({ view: "detail", id });
+          }}
+        />
       )}
       {activeTab === "guide" && (
         <UiGuide
+          canManage={canOperate}
+          canManageCredentials={isAdmin}
           onDevices={showDevices}
           onAddDevice={() => {
             setActiveTab("devices");

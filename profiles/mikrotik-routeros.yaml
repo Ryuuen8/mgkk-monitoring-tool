@@ -1,0 +1,80 @@
+schema_version: 1
+name: mikrotik-routeros
+inherits: generic-snmp
+match:
+  sysDescr_regex: "RouterOS"
+metrics:
+  host_cpu_usage:
+    mib: MIKROTIK-MIB
+    object: mtXRouterOsCpuLoad
+    oid: 1.3.6.1.4.1.14988.1.1.3.11.0
+    unit: percent
+    label: device_cpu_usage_percent
+    scope: health
+  memory_total_bytes:
+    mib: MIKROTIK-MIB
+    object: mtXRouterOsTotalMemory
+    oid: 1.3.6.1.4.1.14988.1.1.3.1.0
+    unit: bytes
+    label: device_memory_total_bytes
+    scope: health
+  memory_free_bytes:
+    mib: MIKROTIK-MIB
+    object: mtXRouterOsFreeMemory
+    oid: 1.3.6.1.4.1.14988.1.1.3.2.0
+    unit: bytes
+    label: device_memory_free_bytes
+    scope: health
+    export: false
+  memory_used_bytes:
+    mib: MIKROTIK-MIB
+    object: computed
+    unit: bytes
+    label: device_memory_used_bytes
+    scope: health
+    sources:
+      - memory_total_bytes
+      - memory_free_bytes
+    operation: difference
+  disk_total_bytes:
+    mib: MIKROTIK-MIB
+    object: mtXRouterOsTotalHddSpace
+    oid: 1.3.6.1.4.1.14988.1.1.3.4.0
+    unit: bytes
+    label: device_disk_total_bytes
+    scope: health
+  disk_free_bytes:
+    mib: MIKROTIK-MIB
+    object: mtXRouterOsFreeHddSpace
+    oid: 1.3.6.1.4.1.14988.1.1.3.5.0
+    unit: bytes
+    label: device_disk_free_bytes
+    scope: health
+    export: false
+  disk_used_bytes:
+    mib: MIKROTIK-MIB
+    object: computed
+    unit: bytes
+    label: device_disk_used_bytes
+    scope: health
+    sources:
+      - disk_total_bytes
+      - disk_free_bytes
+    operation: difference
+  voltage_volts:
+    mib: MIKROTIK-MIB
+    object: mtXRouterOsVoltage
+    oid: 1.3.6.1.4.1.14988.1.1.3.6.0
+    unit: volts
+    label: device_voltage_volts
+    scope: health
+    scale: 0.1
+  temperature_celsius:
+    mib: MIKROTIK-MIB
+    object: mtXRouterOsTemperature
+    oid: 1.3.6.1.4.1.14988.1.1.3.7.0
+    unit: celsius
+    label: device_temperature_celsius
+    scope: health
+flags:
+  per_vlan_walk: false

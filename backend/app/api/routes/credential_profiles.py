@@ -15,6 +15,8 @@ from app.schemas import (
     CredentialProfileRead,
     CredentialProfileUpdate,
 )
+from app.security import Principal, require_admin, require_authenticated
+from app.services.audit import record_audit
 from app.services.credentials import (
     CredentialConfigurationError,
     encrypt_secret,
@@ -26,7 +28,7 @@ router = APIRouter(prefix="/credential-profiles", tags=["credential profiles"])
 def _default_port(credential_type: CredentialType) -> int:
     if credential_type in {CredentialType.SNMP_V2C, CredentialType.SNMP_V3}:
         return 161
-    if credential_type is CredentialType.CISCO_SSH:
+    if credential_type in {CredentialType.CISCO_SSH, CredentialType.SSH}:
         return 22
     return 443
 
@@ -43,6 +45,7 @@ def _validate_profile_fields(
         CredentialType.ROUTEROS_API,
         CredentialType.CISCO_RESTCONF,
         CredentialType.CISCO_SSH,
+        CredentialType.SSH,
     } and not username:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -50,7 +53,9 @@ def _validate_profile_fields(
         )
 
 
-@router.get("", response_model=list[CredentialProfileRead])
+@router.get(
+    "", response_model=list[CredentialProfileRead], dependencies=[Depends(require_admin)]
+)
 async def list_credential_profiles(
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> list[CredentialProfileRead]:
@@ -64,10 +69,12 @@ async def list_credential_profiles(
     "",
     response_model=CredentialProfileRead,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_admin)],
 )
 async def create_credential_profile(
     payload: CredentialProfileCreate,
     session: Annotated[AsyncSession, Depends(get_session)],
+    principal: Annotated[Principal, Depends(require_authenticated)],
 ) -> CredentialProfileRead:
     try:
         ciphertext = encrypt_secret(payload.secret)
@@ -98,14 +105,29 @@ async def create_credential_profile(
             "a credential profile with this name already exists",
         ) from None
     await session.refresh(profile)
+    record_audit(
+        session,
+        principal,
+        action="profile.create",
+        target_type="credential_profile",
+        target_id=profile.id,
+        summary=f"Created credential profile {profile.name}",
+        details={"name": profile.name, "type": profile.credential_type.value},
+    )
+    await session.commit()
     return CredentialProfileRead.model_validate(profile)
 
 
-@router.patch("/{profile_id}", response_model=CredentialProfileRead)
+@router.patch(
+    "/{profile_id}",
+    response_model=CredentialProfileRead,
+    dependencies=[Depends(require_admin)],
+)
 async def update_credential_profile(
     profile_id: int,
     payload: CredentialProfileUpdate,
     session: Annotated[AsyncSession, Depends(get_session)],
+    principal: Annotated[Principal, Depends(require_authenticated)],
 ) -> CredentialProfileRead:
     profile = await session.get(CredentialProfile, profile_id)
     if profile is None:
@@ -144,10 +166,15 @@ async def update_credential_profile(
             "SNMP v2c profiles use a community string only",
         )
     if credential_type == CredentialType.SNMP_V3:
-        if not username or auth_protocol is None or privacy_protocol is None:
+        if not username or auth_protocol is None:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
-                "SNMP v3 requires a username and security protocol selection",
+                "SNMP v3 requires a username and auth protocol",
+            )
+        if privacy_protocol is not SnmpPrivacyProtocol.AES128:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                "SNMP v3 profiles require AES-128 privacy (authPriv)",
             )
         if secret is not None and len(secret.encode("utf-8")) < 8:
             raise HTTPException(
@@ -164,10 +191,10 @@ async def update_credential_profile(
             if privacy_secret_was_sent
             else profile.privacy_secret_ciphertext is not None
         )
-        if (privacy_protocol == SnmpPrivacyProtocol.AES128) != has_privacy_secret:
+        if not has_privacy_secret:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
-                "AES-128 privacy requires a privacy secret",
+                "SNMP v3 requires a privacy passphrase",
             )
     else:
         _validate_profile_fields(credential_type, username)
@@ -200,10 +227,7 @@ async def update_credential_profile(
                 f"field may not be null: {field}",
             )
         setattr(profile, field, value)
-    if (
-        credential_type != CredentialType.SNMP_V3
-        or privacy_protocol == SnmpPrivacyProtocol.NONE
-    ):
+    if credential_type != CredentialType.SNMP_V3:
         profile.privacy_secret_ciphertext = None
     elif privacy_secret_was_sent and privacy_secret is not None:
         try:
@@ -222,6 +246,19 @@ async def update_credential_profile(
                 status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)
             ) from exc
 
+    record_audit(
+        session,
+        principal,
+        action="profile.update",
+        target_type="credential_profile",
+        target_id=profile.id,
+        summary=f"Updated credential profile {profile.name}",
+        details={
+            "fields": sorted(payload.model_fields_set),
+            "replaced_auth": secret_was_sent,
+            "replaced_privacy": privacy_secret_was_sent,
+        },
+    )
     try:
         await session.commit()
     except IntegrityError:
@@ -234,10 +271,15 @@ async def update_credential_profile(
     return CredentialProfileRead.model_validate(profile)
 
 
-@router.delete("/{profile_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{profile_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_admin)],
+)
 async def delete_credential_profile(
     profile_id: int,
     session: Annotated[AsyncSession, Depends(get_session)],
+    principal: Annotated[Principal, Depends(require_authenticated)],
 ) -> None:
     profile = await session.get(CredentialProfile, profile_id)
     if profile is None:
@@ -252,5 +294,14 @@ async def delete_credential_profile(
             status.HTTP_409_CONFLICT,
             "credential profile is assigned to one or more devices",
         )
+    record_audit(
+        session,
+        principal,
+        action="profile.delete",
+        target_type="credential_profile",
+        target_id=profile.id,
+        summary=f"Deleted credential profile {profile.name}",
+        details={"name": profile.name, "type": profile.credential_type.value},
+    )
     await session.delete(profile)
     await session.commit()

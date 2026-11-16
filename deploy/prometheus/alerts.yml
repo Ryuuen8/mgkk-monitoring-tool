@@ -5,34 +5,40 @@ groups:
         expr: |
           max by (device, site) (device_up == 0)
           * on (device) group_left (device_id, parent_device, parent_device_id) device_parent_info
-        for: 2m
+        for: 1m
         labels:
           severity: critical
         annotations:
           summary: "{{ $labels.device }} is unreachable"
-          description: "The configured device check has failed for more than 2 minutes."
+          description: "The configured device check has failed for more than 1 minute."
 
       - alert: HighLatency
         expr: |
-          max by (device, site) (device_latency_ms > 150)
+          max by (device, site) (
+            device_latency_ms
+            > on (device, site) device_threshold_latency_ms
+          )
           * on (device) group_left (device_id, parent_device, parent_device_id) device_parent_info
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "{{ $labels.device }} has high latency"
-          description: "Average check round-trip time is above 150 ms for 5 minutes."
+          description: "Average check round-trip time is above the profile threshold for 5 minutes."
 
       - alert: HighPacketLoss
         expr: |
-          max by (device, site) (packet_loss_percent > 5)
+          max by (device, site) (
+            packet_loss_percent
+            > on (device, site) device_threshold_packet_loss_percent
+          )
           * on (device) group_left (device_id, parent_device, parent_device_id) device_parent_info
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "{{ $labels.device }} is losing packets"
-          description: "Packet loss is above 5% for 5 minutes."
+          description: "Packet loss is above the profile threshold for 5 minutes."
 
   - name: mgkk-interfaces
     rules:
@@ -66,7 +72,7 @@ groups:
       - alert: CRCFcsErrors
         expr: |
           max by (device, interface, site) (
-            increase(interface_crc_errors_total[5m]) > 0
+            increase(interface_in_crc_errors_total[5m]) > 0
           )
           * on (device) group_left (device_id, parent_device, parent_device_id) device_parent_info
         for: 5m
@@ -81,8 +87,10 @@ groups:
       - alert: HighUtilization
         expr: |
           max by (device, interface, site) (
-            interface_in_utilization_percent > 80
-            or interface_out_utilization_percent > 80
+            interface_in_utilization_ratio
+            > on (device, site) group_left device_threshold_utilization_ratio
+            or interface_out_utilization_ratio
+            > on (device, site) group_left device_threshold_utilization_ratio
           )
           * on (device) group_left (device_id, parent_device, parent_device_id) device_parent_info
         for: 10m
@@ -90,19 +98,31 @@ groups:
           severity: warning
         annotations:
           summary: "{{ $labels.device }} {{ $labels.interface }} is saturated"
-          description: "Interface utilization is above 80% for 10 minutes."
+          description: "Interface utilization is above the profile threshold for 10 minutes."
 
       - alert: TrafficDrop
         expr: |
           max by (device, interface, site) (
-            (rate(interface_in_bytes_total[5m]) + rate(interface_out_bytes_total[5m]))
-            < 0.05 * (
-              rate(interface_in_bytes_total[1h] offset 5m)
-              + rate(interface_out_bytes_total[1h] offset 5m)
+            (
+              (
+                avg_over_time(interface_in_bits_per_second[5m])
+                + avg_over_time(interface_out_bits_per_second[5m])
+              )
+              < on (device, interface, site) (
+                (
+                  avg_over_time(interface_in_bits_per_second[30m])
+                  + avg_over_time(interface_out_bits_per_second[30m])
+                )
+                * on (device, site) group_left device_threshold_traffic_drop_ratio
+              )
             )
             and on (device, interface, site)
-            (rate(interface_in_bytes_total[1h] offset 5m)
-              + rate(interface_out_bytes_total[1h] offset 5m)) > 125000
+            (
+              (
+                avg_over_time(interface_in_bits_per_second[30m])
+                + avg_over_time(interface_out_bits_per_second[30m])
+              ) > 1000000
+            )
           )
           * on (device) group_left (device_id, parent_device, parent_device_id) device_parent_info
         for: 10m
@@ -110,25 +130,31 @@ groups:
           severity: warning
         annotations:
           summary: "{{ $labels.device }} {{ $labels.interface }} traffic collapsed"
-          description: "A previously busy uplink is carrying less than 5% of its recent traffic."
+          description: "A previously busy uplink is carrying only a small fraction of its recent traffic."
 
   - name: mgkk-health
     rules:
       - alert: HighCpu
         expr: |
-          max by (device, site) (device_cpu_usage_percent > 85)
+          max by (device, site) (
+            device_cpu_usage_percent
+            > on (device, site) device_threshold_cpu_percent
+          )
           * on (device) group_left (device_id, parent_device, parent_device_id) device_parent_info
         for: 10m
         labels:
           severity: warning
         annotations:
           summary: "{{ $labels.device }} CPU is high"
-          description: "CPU utilization is above 85% for 10 minutes."
+          description: "CPU utilization is above the profile threshold for 10 minutes."
 
       - alert: HighMemory
         expr: |
           max by (device, site) (
-            (device_memory_usage_bytes / device_memory_total_bytes * 100 > 90)
+            (
+              device_memory_used_bytes / device_memory_total_bytes * 100
+              > on (device, site) device_threshold_memory_percent
+            )
             and on (device, site) (device_memory_total_bytes > 0)
           )
           * on (device) group_left (device_id, parent_device, parent_device_id) device_parent_info
@@ -137,22 +163,25 @@ groups:
           severity: warning
         annotations:
           summary: "{{ $labels.device }} memory is high"
-          description: "Memory utilization is above 90% for 10 minutes."
+          description: "Memory utilization is above the profile threshold for 10 minutes."
 
       - alert: HighTemperature
         expr: |
-          max by (device, site) (device_temperature_celsius > 70)
+          max by (device, site) (
+            device_temperature_celsius
+            > on (device, site) device_threshold_temperature_celsius
+          )
           * on (device) group_left (device_id, parent_device, parent_device_id) device_parent_info
         for: 5m
         labels:
           severity: critical
         annotations:
           summary: "{{ $labels.device }} is overheating"
-          description: "Temperature is above 70 C for 5 minutes."
+          description: "Temperature is above the profile threshold for 5 minutes."
 
       - alert: FanFailure
         expr: |
-          max by (device, site) (device_fans_ok == 0)
+          max by (device, site) (device_fan_status == 0)
           * on (device) group_left (device_id, parent_device, parent_device_id) device_parent_info
         for: 2m
         labels:
@@ -163,7 +192,7 @@ groups:
 
       - alert: PowerSupplyFailure
         expr: |
-          max by (device, site) (device_power_supplies_ok == 0)
+          max by (device, site) (device_power_supply_status == 0)
           * on (device) group_left (device_id, parent_device, parent_device_id) device_parent_info
         for: 2m
         labels:
@@ -185,3 +214,32 @@ groups:
         annotations:
           summary: "{{ $labels.device }} lost power-supply redundancy"
           description: "A multi-supply device has a failed supply."
+
+  - name: mgkk-stack
+    rules:
+      - alert: StackMemberLoss
+        expr: |
+          max by (device, site) (
+            (device_stack_members_total < (device_stack_members_total offset 10m))
+            and on (device, site)
+            ((device_stack_members_total offset 10m) > 0)
+          )
+          * on (device) group_left (device_id, parent_device, parent_device_id) device_parent_info
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.device }} lost a stack member"
+          description: "The reported stack member count decreased during the last 10 minutes."
+
+      - alert: StackMasterChange
+        expr: |
+          max by (device, site) (
+            changes(device_stack_master_id[10m]) > 0
+          )
+          * on (device) group_left (device_id, parent_device, parent_device_id) device_parent_info
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.device }} changed stack master"
+          description: "The stack master member changed during the last 10 minutes."

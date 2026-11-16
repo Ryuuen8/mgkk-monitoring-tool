@@ -41,6 +41,13 @@ class Device(TimestampMixin, Base):
     __table_args__ = (
         CheckConstraint("parent_device_id <> id", name="no_self_parent"),
         CheckConstraint("poll_interval_seconds >= 10", name="min_poll_interval"),
+        CheckConstraint(
+            "ping_count >= 1 AND ping_count <= 20", name="ping_count_range"
+        ),
+        CheckConstraint(
+            "ping_timeout_seconds >= 0.1 AND ping_timeout_seconds <= 30",
+            name="ping_timeout_range",
+        ),
         UniqueConstraint("mac", name="uq_devices_mac"),
         CheckConstraint(
             "(check_type = 'ping_only' AND credential_profile_id IS NULL) OR "
@@ -124,6 +131,28 @@ class Device(TimestampMixin, Base):
     os_version: Mapped[str | None] = mapped_column(String(64))
     serial_number: Mapped[str | None] = mapped_column(String(120))
 
+    # Monitoring profile name (e.g. "cisco-iosxe"). Phase 1 sets it by hand;
+    # Phase 2 fills it from sysObjectID when it is empty. `profile_pinned` marks
+    # a value the user supplied so auto-detection never overwrites it.
+    profile: Mapped[str | None] = mapped_column(String(64))
+    profile_pinned: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false")
+    )
+    # True when the device is on the generic baseline and may need a vendor
+    # profile. Detection sets it; a manual vendor profile clears it.
+    basic_metrics_only: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false")
+    )
+
+    # Per-device check settings. Bounded by CHECK constraints so a bad API
+    # payload or a direct SQL edit cannot make one device stall a poll cycle.
+    ping_count: Mapped[int] = mapped_column(
+        Integer, default=5, server_default=text("5")
+    )
+    ping_timeout_seconds: Mapped[float] = mapped_column(
+        Float, default=2.0, server_default=text("2.0")
+    )
+
     # Upstream device, used for alert inhibition (Phase 3) and topology hints.
     parent_device_id: Mapped[int | None] = mapped_column(
         ForeignKey("devices.id", ondelete="SET NULL"), index=True
@@ -134,6 +163,10 @@ class Device(TimestampMixin, Base):
     )
     credential_profile_id: Mapped[int | None] = mapped_column(
         ForeignKey("credential_profiles.id", ondelete="RESTRICT"), index=True
+    )
+    # Optional, read-only SSH access for data SNMP cannot expose.
+    ssh_credential_profile_id: Mapped[int | None] = mapped_column(
+        ForeignKey("credential_profiles.id", ondelete="SET NULL"), index=True
     )
 
     # Soft delete / pause switch. Alert history keeps referencing the row.
@@ -177,7 +210,10 @@ class Device(TimestampMixin, Base):
     )
     children: Mapped[list["Device"]] = relationship(back_populates="parent")
     credential_profile: Mapped["CredentialProfile | None"] = relationship(
-        back_populates="devices"
+        back_populates="devices", foreign_keys=[credential_profile_id]
+    )
+    ssh_credential_profile: Mapped["CredentialProfile | None"] = relationship(
+        foreign_keys=[ssh_credential_profile_id]
     )
     interfaces: Mapped[list["NetworkInterface"]] = relationship(
         back_populates="device", cascade="all, delete-orphan"

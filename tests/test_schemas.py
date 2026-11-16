@@ -54,6 +54,49 @@ def test_vendor_lowercased():
     assert make_device(vendor=" MikroTik ").vendor == "mikrotik"
 
 
+def test_ping_defaults_and_bounds():
+    device = make_device()
+    assert device.ping_count == 5
+    assert device.ping_timeout_seconds == 2.0
+
+    for overrides in (
+        {"ping_count": 0},
+        {"ping_count": 21},
+        {"ping_timeout_seconds": 0},
+        {"ping_timeout_seconds": 31},
+    ):
+        with pytest.raises(ValidationError):
+            make_device(**overrides)
+
+
+def test_profile_is_trimmed_and_pins_on_create():
+    device = make_device(profile="  cisco-iosxe  ")
+    assert device.profile == "cisco-iosxe"
+    assert device.profile_pinned is True
+
+    assert make_device().profile is None
+    assert make_device().profile_pinned is False
+
+
+def test_profile_update_pins_and_clear_unpins():
+    pinned = DeviceUpdate(profile="cisco-nxos")
+    assert pinned.model_dump(exclude_unset=True) == {
+        "profile": "cisco-nxos",
+        "profile_pinned": True,
+    }
+
+    cleared = DeviceUpdate(profile="   ")
+    assert cleared.model_dump(exclude_unset=True) == {
+        "profile": None,
+        "profile_pinned": False,
+    }
+
+    # An unrelated update must not touch the pin.
+    assert "profile_pinned" not in DeviceUpdate(name="renamed").model_dump(
+        exclude_unset=True
+    )
+
+
 def test_dump_is_orm_ready():
     data = make_device(mac="AA:BB:CC:DD:EE:FF", device_type="router").model_dump(
         exclude={"group_ids"}

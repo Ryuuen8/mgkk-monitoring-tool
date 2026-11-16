@@ -4,7 +4,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import os
 from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
@@ -45,7 +44,18 @@ from app.schemas.alerts import (
     WebhookResult,
 )
 from app.schemas.common import Page
+from app.security import (
+    AuthConfigurationError,
+    Principal,
+    authenticate_websocket,
+    authenticator_for_app,
+    require_authenticated,
+    require_operator,
+    require_viewer,
+    require_webhook_token,
+)
 from app.services import alertmanager, events
+from app.services.audit import record_audit
 
 logger = logging.getLogger(__name__)
 
@@ -195,7 +205,11 @@ async def _upsert_alert(
     return event, suppressed
 
 
-@router.post("/alerts/webhook", response_model=WebhookResult)
+@router.post(
+    "/alerts/webhook",
+    response_model=WebhookResult,
+    dependencies=[Depends(require_webhook_token)],
+)
 async def alertmanager_webhook(
     payload: AlertmanagerWebhook,
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -233,7 +247,11 @@ async def alertmanager_webhook(
     return WebhookResult(processed=processed, suppressed=suppressed_count)
 
 
-@router.get("/alerts", response_model=Page[AlertEventRead])
+@router.get(
+    "/alerts",
+    response_model=Page[AlertEventRead],
+    dependencies=[Depends(require_viewer)],
+)
 async def list_alerts(
     session: Annotated[AsyncSession, Depends(get_session)],
     status_filter: str | None = Query(default=None, alias="status"),
@@ -283,10 +301,15 @@ async def list_alerts(
     )
 
 
-@router.post("/alerts/{alert_id}/ack", response_model=AlertEventRead)
+@router.post(
+    "/alerts/{alert_id}/ack",
+    response_model=AlertEventRead,
+    dependencies=[Depends(require_operator)],
+)
 async def acknowledge_alert(
     alert_id: UUID,
     session: Annotated[AsyncSession, Depends(get_session)],
+    principal: Annotated[Principal, Depends(require_authenticated)],
     payload: AlertAcknowledge | None = None,
 ) -> AlertEventRead:
     event = await session.scalar(
@@ -296,6 +319,18 @@ async def acknowledge_alert(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "alert not found")
     event.acknowledged_at = _now()
     event.acknowledged_by = (payload.acknowledged_by if payload else None) or "operator"
+    record_audit(
+        session,
+        principal,
+        action="alert.acknowledge",
+        target_type="alert",
+        target_id=event.public_id,
+        summary=f"Acknowledged alert {event.alertname}",
+        details={
+            "alertname": event.alertname,
+            "device": event.device_name,
+        },
+    )
     await session.commit()
     await session.refresh(event)
     return AlertEventRead.model_validate(event)
@@ -425,7 +460,11 @@ async def _read_window(
     return _window_read(window, **ids)
 
 
-@router.get("/maintenance-windows", response_model=Page[MaintenanceWindowRead])
+@router.get(
+    "/maintenance-windows",
+    response_model=Page[MaintenanceWindowRead],
+    dependencies=[Depends(require_viewer)],
+)
 async def list_maintenance_windows(
     session: Annotated[AsyncSession, Depends(get_session)],
     active_only: bool = False,
@@ -466,10 +505,12 @@ async def list_maintenance_windows(
     "/maintenance-windows",
     response_model=MaintenanceWindowRead,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_operator)],
 )
 async def create_maintenance_window(
     payload: MaintenanceWindowCreate,
     session: Annotated[AsyncSession, Depends(get_session)],
+    principal: Annotated[Principal, Depends(require_authenticated)],
 ) -> MaintenanceWindowRead:
     device_id, group_id, site_id, target = await _resolve_target(
         session, payload.scope_type, payload.target_id
@@ -490,14 +531,33 @@ async def create_maintenance_window(
     window.silence_ids = ",".join(silences) or None
     session.add(window)
     await session.commit()
+    record_audit(
+        session,
+        principal,
+        action="maintenance.create",
+        target_type="maintenance_window",
+        target_id=window.public_id,
+        summary=f"Created maintenance window {window.name}",
+        details={
+            "scope": window.scope_type,
+            "starts_at": window.starts_at.isoformat(),
+            "ends_at": window.ends_at.isoformat(),
+        },
+    )
+    await session.commit()
     return await _read_window(session, window)
 
 
-@router.patch("/maintenance-windows/{window_id}", response_model=MaintenanceWindowRead)
+@router.patch(
+    "/maintenance-windows/{window_id}",
+    response_model=MaintenanceWindowRead,
+    dependencies=[Depends(require_operator)],
+)
 async def update_maintenance_window(
     window_id: UUID,
     payload: MaintenanceWindowUpdate,
     session: Annotated[AsyncSession, Depends(get_session)],
+    principal: Annotated[Principal, Depends(require_authenticated)],
 ) -> MaintenanceWindowRead:
     window = await session.scalar(
         select(MaintenanceWindow).where(MaintenanceWindow.public_id == window_id)
@@ -532,6 +592,15 @@ async def update_maintenance_window(
     if target is not None:
         silences = await _create_silences(window, window.scope_type, target)
         window.silence_ids = ",".join(silences) or None
+    record_audit(
+        session,
+        principal,
+        action="maintenance.update",
+        target_type="maintenance_window",
+        target_id=window.public_id,
+        summary=f"Updated maintenance window {window.name}",
+        details={"fields": sorted(changes)},
+    )
     await session.commit()
     await session.refresh(window)
     return await _read_window(session, window)
@@ -551,10 +620,12 @@ async def _target_public_id(session: AsyncSession, window: MaintenanceWindow) ->
 @router.delete(
     "/maintenance-windows/{window_id}",
     status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_operator)],
 )
 async def delete_maintenance_window(
     window_id: UUID,
     session: Annotated[AsyncSession, Depends(get_session)],
+    principal: Annotated[Principal, Depends(require_authenticated)],
 ) -> None:
     window = await session.scalar(
         select(MaintenanceWindow).where(MaintenanceWindow.public_id == window_id)
@@ -562,11 +633,20 @@ async def delete_maintenance_window(
     if window is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "maintenance window not found")
     await _expire_silences(window)
+    record_audit(
+        session,
+        principal,
+        action="maintenance.delete",
+        target_type="maintenance_window",
+        target_id=window.public_id,
+        summary=f"Deleted maintenance window {window.name}",
+        details={"name": window.name},
+    )
     await session.delete(window)
     await session.commit()
 
 
-@router.get("/silences")
+@router.get("/silences", dependencies=[Depends(require_viewer)])
 async def get_silences() -> list[dict[str, Any]]:
     try:
         return await alertmanager.list_silences()
@@ -574,8 +654,16 @@ async def get_silences() -> list[dict[str, Any]]:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
 
 
-@router.post("/silences", status_code=status.HTTP_201_CREATED)
-async def create_silence(payload: SilenceCreate) -> dict[str, str]:
+@router.post(
+    "/silences",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_operator)],
+)
+async def create_silence(
+    payload: SilenceCreate,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    principal: Annotated[Principal, Depends(require_authenticated)],
+) -> dict[str, str]:
     try:
         silence_id = await alertmanager.create_silence(
             [matcher.model_dump(by_alias=True) for matcher in payload.matchers],
@@ -586,18 +674,49 @@ async def create_silence(payload: SilenceCreate) -> dict[str, str]:
         )
     except alertmanager.AlertmanagerError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+    record_audit(
+        session,
+        principal,
+        action="silence.create",
+        target_type="silence",
+        target_id=silence_id,
+        summary="Created alert silence",
+        details={"comment": payload.comment},
+    )
+    await session.commit()
     return {"silenceID": silence_id}
 
 
-@router.delete("/silences/{silence_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_silence(silence_id: str) -> None:
+@router.delete(
+    "/silences/{silence_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_operator)],
+)
+async def delete_silence(
+    silence_id: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    principal: Annotated[Principal, Depends(require_authenticated)],
+) -> None:
     try:
         await alertmanager.expire_silence(silence_id)
     except alertmanager.AlertmanagerError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+    record_audit(
+        session,
+        principal,
+        action="silence.delete",
+        target_type="silence",
+        target_id=silence_id,
+        summary="Ended alert silence",
+    )
+    await session.commit()
 
 
-@router.get("/syslog", response_model=Page[SyslogEventRead])
+@router.get(
+    "/syslog",
+    response_model=Page[SyslogEventRead],
+    dependencies=[Depends(require_viewer)],
+)
 async def list_syslog_events(
     session: Annotated[AsyncSession, Depends(get_session)],
     device_id: UUID | None = None,
@@ -644,19 +763,19 @@ def _ws_matches(event: dict[str, Any], site: str | None, device: str | None) -> 
 @router.websocket("/ws/events")
 async def websocket_events(
     websocket: WebSocket,
-    token: str | None = None,
     site: str | None = None,
     device: str | None = None,
 ) -> None:
-    expected = os.getenv("WS_AUTH_TOKEN")
-    if expected:
-        header = websocket.headers.get("authorization", "")
-        provided = token or (header[7:] if header.startswith("Bearer ") else None)
-        if provided != expected:
-            await websocket.close(code=4401, reason="invalid event token")
-            return
+    try:
+        authenticator = authenticator_for_app(websocket.app)
+    except AuthConfigurationError:
+        await websocket.close(code=1011, reason="authentication is not configured")
+        return
+    if await authenticate_websocket(websocket, authenticator) is None:
+        return
 
-    await websocket.accept()
+    offered = [protocol.lower() for protocol in websocket.scope.get("subprotocols", [])]
+    await websocket.accept(subprotocol="bearer" if "bearer" in offered else None)
     redis = await events.get_redis()
     if redis is None:
         await websocket.send_json(

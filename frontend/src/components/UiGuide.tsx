@@ -1,10 +1,18 @@
 type UiGuideProps = {
+  canManage: boolean;
+  canManageCredentials: boolean;
   onDevices: () => void;
   onAddDevice: () => void;
   onCredentials: () => void;
 };
 
-function UiGuide({ onDevices, onAddDevice, onCredentials }: UiGuideProps) {
+function UiGuide({
+  canManage,
+  canManageCredentials,
+  onDevices,
+  onAddDevice,
+  onCredentials,
+}: UiGuideProps) {
   return (
     <section className="page-section" aria-labelledby="guide-title">
       <div className="page-heading">
@@ -26,7 +34,9 @@ function UiGuide({ onDevices, onAddDevice, onCredentials }: UiGuideProps) {
           <a href="#guide-devices">Devices</a>
           <a href="#guide-device-form">Add or edit a device</a>
           <a href="#guide-device-detail">Device details</a>
-          <a href="#guide-credentials">Credentials</a>
+          {canManageCredentials && (
+            <a href="#guide-credentials">Credentials</a>
+          )}
           <a href="#guide-status">Understanding status</a>
         </nav>
 
@@ -50,10 +60,19 @@ function UiGuide({ onDevices, onAddDevice, onCredentials }: UiGuideProps) {
             <h2>Devices list</h2>
             <p>
               Devices lists registered targets and refreshes their latest status
-              periodically. Use <strong>+ Add device</strong> to register a
-              target. Select a device name or <strong>Open</strong> to view its
-              details, <strong>Edit</strong> to change its settings, and{" "}
-              <strong>Delete</strong> to remove it after confirmation.
+              periodically. {canManage ? "Use " : ""}
+              {canManage && <strong>+ Add device</strong>}
+              {canManage ? " to register a target. " : ""}
+              Select a device name or <strong>Open</strong> to view its details
+              {canManage ? (
+                <>
+                  , <strong>Edit</strong> to change its settings, and{" "}
+                  <strong>Delete</strong> to remove it after confirmation
+                </>
+              ) : (
+                ". Viewers cannot change devices"
+              )}
+              .
             </p>
             <ul>
               <li>
@@ -81,9 +100,11 @@ function UiGuide({ onDevices, onAddDevice, onCredentials }: UiGuideProps) {
               <button className="button" onClick={onDevices}>
                 Open devices
               </button>
-              <button className="button button-primary" onClick={onAddDevice}>
-                Add a device
-              </button>
+              {canManage && (
+                <button className="button button-primary" onClick={onAddDevice}>
+                  Add a device
+                </button>
+              )}
             </div>
           </article>
 
@@ -146,6 +167,7 @@ function UiGuide({ onDevices, onAddDevice, onCredentials }: UiGuideProps) {
             </p>
           </article>
 
+          {canManageCredentials && (
           <article className="guide-card" id="guide-credentials">
             <p className="guide-step">05 / ACCESS PROFILES</p>
             <h2>Credential profiles</h2>
@@ -184,6 +206,7 @@ function UiGuide({ onDevices, onAddDevice, onCredentials }: UiGuideProps) {
               the system flow documentation in the project README.
             </p>
           </article>
+          )}
 
           <article className="guide-card" id="guide-status">
             <p className="guide-step">06 / TROUBLESHOOTING</p>
@@ -215,8 +238,10 @@ function UiGuide({ onDevices, onAddDevice, onCredentials }: UiGuideProps) {
               </li>
             </ul>
             <p className="muted">
-              The API currently has no user sign-in. Keep it restricted to a
-              trusted network and use least-privilege monitoring credentials.
+              Accounts sign in through Keycloak. Viewers can only read
+              inventory, alerts, and charts; operators also acknowledge and
+              silence alerts and manage devices; admins additionally manage
+              credential profiles.
             </p>
           </article>
         </div>

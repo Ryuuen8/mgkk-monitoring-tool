@@ -5,12 +5,20 @@ from datetime import UTC, datetime
 import pytest
 from app.models import Device, Site, SyslogEvent
 from app.syslog import receiver
+from app.syslog.alerts import build_alert
 from app.syslog.parsers import (
     EVENT_AUTH_FAILURE,
     EVENT_CONFIG_CHANGE,
+    EVENT_FAN_FAILURE,
+    EVENT_FAN_RESTORED,
     EVENT_GENERIC,
     EVENT_INTERFACE_STATE,
     EVENT_LINK_DOWN,
+    EVENT_POWER_SUPPLY_FAILURE,
+    EVENT_POWER_SUPPLY_RESTORED,
+    EVENT_STACK_MASTER_CHANGE,
+    EVENT_STACK_MEMBER_ADDED,
+    EVENT_STACK_MEMBER_LOST,
     is_critical,
     parse_syslog,
 )
@@ -19,6 +27,105 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 NOW = datetime(2026, 11, 14, 10, 30, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def posted_alerts(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    alerts: list[dict] = []
+
+    async def fake_post(payload: list[dict]) -> None:
+        alerts.extend(payload)
+
+    monkeypatch.setattr(receiver.alertmanager, "post_alerts", fake_post)
+    return alerts
+
+
+@pytest.mark.parametrize(
+    ("message", "event_type"),
+    [
+        (
+            "%PLATFORM_STACKWISE-4-MEMBER_REMOVED: Stack member 2 removed",
+            EVENT_STACK_MEMBER_LOST,
+        ),
+        (
+            "%PLATFORM_STACKWISE-4-MEMBER_ADDED: Stack member 2 added",
+            EVENT_STACK_MEMBER_ADDED,
+        ),
+        (
+            "%PLATFORM_STACKWISE-4-MASTER_ELECTED: Master elected",
+            EVENT_STACK_MASTER_CHANGE,
+        ),
+        (
+            "%PLATFORM_ENV-1-FAN_FAILED: Fan 1 failed",
+            EVENT_FAN_FAILURE,
+        ),
+        (
+            "%PLATFORM_ENV-1-FAN_OK: Fan 1 ok",
+            EVENT_FAN_RESTORED,
+        ),
+        (
+            "%PLATFORM_ENV-1-PSU_FAILED: Power supply 2 failed",
+            EVENT_POWER_SUPPLY_FAILURE,
+        ),
+        (
+            "%PLATFORM_ENV-1-PSU_OK: Power supply 2 ok",
+            EVENT_POWER_SUPPLY_RESTORED,
+        ),
+    ],
+)
+def test_cisco_stack_and_power_events_are_classified(message, event_type):
+    parsed = parse_syslog(
+        f"<189>1 2026-11-14T10:29:58Z core-sw1 IOS 4321 - - {message}",
+        now=NOW,
+    )
+
+    assert parsed.event_type == event_type
+    assert is_critical(parsed) is True
+
+
+def test_build_alert_maps_link_down_to_alertmanager_payload():
+    parsed = parse_syslog(
+        "<189>1 2026-11-14T10:29:58Z core-rtr1 IOS 4321 - - "
+        "%LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to down",
+        now=NOW,
+    )
+
+    alert = build_alert(parsed, None, "192.0.2.10")
+
+    assert alert is not None
+    assert alert["labels"] == {
+        "alertname": "SyslogLinkDown",
+        "severity": "warning",
+        "device": "core-rtr1",
+        "source": "syslog",
+        "interface": "GigabitEthernet0/1",
+    }
+    assert alert["startsAt"] == "2026-11-14T10:29:58Z"
+    assert "endsAt" not in alert
+    assert "GigabitEthernet0/1" in alert["annotations"]["summary"]
+
+
+def test_build_alert_resolves_link_up():
+    parsed = parse_syslog(
+        "<189>1 2026-11-14T10:31:00Z core-rtr1 IOS 4321 - - "
+        "%LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to up",
+        now=NOW,
+    )
+
+    alert = build_alert(parsed, None, "192.0.2.10")
+
+    assert alert is not None
+    assert alert["labels"]["alertname"] == "SyslogLinkDown"
+    assert alert["endsAt"] == alert["startsAt"]
+
+
+def test_build_alert_ignores_unmapped_events():
+    parsed = parse_syslog(
+        "<189>1 2026-11-14T10:29:58Z core-rtr1 IOS 4321 - - "
+        "%SYS-5-CONFIG_I: Configured from console",
+        now=NOW,
+    )
+    assert build_alert(parsed, None, "192.0.2.10") is None
 
 
 def test_cisco_link_down_uses_priority_and_mnemonic():
@@ -110,7 +217,9 @@ def test_next_frame_supports_newline_and_octet_counting(
 
 
 async def test_process_message_matches_device_and_persists(
-    session, monkeypatch: pytest.MonkeyPatch
+    session,
+    monkeypatch: pytest.MonkeyPatch,
+    posted_alerts: list[dict],
 ):
     published: list[tuple[str, dict]] = []
 
@@ -150,6 +259,24 @@ async def test_process_message_matches_device_and_persists(
     assert published[0][0] == "syslog_event"
     assert published[0][1]["device_id"] == str(device.public_id)
     assert published[0][1]["site"] == "HQ"
+    assert posted_alerts == [
+        {
+            "labels": {
+                "alertname": "SyslogLinkDown",
+                "severity": "warning",
+                "device": "mikrotik1",
+                "source": "syslog",
+                "interface": "ether1",
+                "device_id": str(device.public_id),
+                "site": "HQ",
+            },
+            "annotations": {
+                "summary": "mikrotik1 ether1 link down",
+                "description": "ether1 link down",
+            },
+            "startsAt": "2026-11-14T10:29:00Z",
+        }
+    ]
 
     ignored = await receiver.process_message(
         "<30>Nov 14 10:29:00 mikrotik1 system,info daily task finished",
@@ -159,6 +286,7 @@ async def test_process_message_matches_device_and_persists(
     )
     assert ignored is False
     assert len(published) == 1
+    assert len(posted_alerts) == 1
 
 
 async def test_syslog_api_filters(

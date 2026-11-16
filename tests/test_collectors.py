@@ -2,7 +2,13 @@ import hashlib
 from types import SimpleNamespace
 
 import httpx
-from app.collectors import CollectionResult, get_collector
+import pytest
+from app.collectors import (
+    CollectionResult,
+    collector_names,
+    get_collector,
+    register_collector,
+)
 from app.collectors.cisco import CiscoCollector
 from app.collectors.generic import GenericCollector
 from app.collectors.mikrotik import (
@@ -25,6 +31,22 @@ def test_registry_resolves_persisted_collector_types():
     assert isinstance(get_collector(CollectorType.GENERIC), GenericCollector)
     assert isinstance(get_collector(CollectorType.MIKROTIK), MikroTikCollector)
     assert isinstance(get_collector(CollectorType.CISCO), CiscoCollector)
+    assert {"generic_snmp", "mikrotik", "cisco"} <= set(collector_names())
+
+
+def test_registry_accepts_plugin_registration_and_rejects_duplicates():
+    collector = GenericCollector()
+
+    register_collector("test-plugin", collector)
+
+    assert get_collector("test-plugin") is collector
+    assert "test-plugin" in collector_names()
+    with pytest.raises(ValueError, match="already registered"):
+        register_collector("test-plugin", GenericCollector())
+    with pytest.raises(ValueError, match="empty"):
+        register_collector("", GenericCollector())
+    with pytest.raises(ValueError, match="unsupported"):
+        get_collector("missing-plugin")
 
 
 def test_mikrotik_interface_records_use_shared_telemetry_shape():

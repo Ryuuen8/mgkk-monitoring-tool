@@ -17,6 +17,7 @@ from app.schemas import (
     GroupMembersUpdate,
     Page,
 )
+from app.security import require_admin, require_viewer
 
 router = APIRouter(prefix="/device-groups", tags=["device-groups"])
 
@@ -33,7 +34,9 @@ def _reject_nulls(changes: dict[str, Any]) -> None:
         )
 
 
-@router.get("", response_model=Page[DeviceGroupRead])
+@router.get(
+    "", response_model=Page[DeviceGroupRead], dependencies=[Depends(require_viewer)]
+)
 async def list_groups(
     session: Annotated[AsyncSession, Depends(get_session)],
     q: str | None = Query(default=None, max_length=120),
@@ -51,7 +54,11 @@ async def list_groups(
     )
 
 
-@router.get("/{group_id}", response_model=DeviceGroupRead)
+@router.get(
+    "/{group_id}",
+    response_model=DeviceGroupRead,
+    dependencies=[Depends(require_viewer)],
+)
 async def get_group(
     group_id: int,
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -63,7 +70,10 @@ async def get_group(
 
 
 @router.post(
-    "", response_model=DeviceGroupRead, status_code=status.HTTP_201_CREATED
+    "",
+    response_model=DeviceGroupRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_admin)],
 )
 async def create_group(
     payload: DeviceGroupCreate,
@@ -78,7 +88,11 @@ async def create_group(
     return DeviceGroupRead.model_validate(group)
 
 
-@router.patch("/{group_id}", response_model=DeviceGroupRead)
+@router.patch(
+    "/{group_id}",
+    response_model=DeviceGroupRead,
+    dependencies=[Depends(require_admin)],
+)
 async def update_group(
     group_id: int,
     payload: DeviceGroupUpdate,
@@ -98,7 +112,11 @@ async def update_group(
     return DeviceGroupRead.model_validate(group)
 
 
-@router.delete("/{group_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{group_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_admin)],
+)
 async def delete_group(
     group_id: int,
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -109,7 +127,11 @@ async def delete_group(
     await crud.delete_group(session, group)
 
 
-@router.get("/{group_id}/devices", response_model=Page[DeviceRead])
+@router.get(
+    "/{group_id}/devices",
+    response_model=Page[DeviceRead],
+    dependencies=[Depends(require_viewer)],
+)
 async def list_group_devices(
     group_id: int,
     session: Annotated[AsyncSession, Depends(get_session)],
@@ -129,7 +151,11 @@ async def list_group_devices(
     )
 
 
-@router.post("/{group_id}/devices", status_code=status.HTTP_204_NO_CONTENT)
+@router.post(
+    "/{group_id}/devices",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_admin)],
+)
 async def add_group_devices(
     group_id: int,
     payload: GroupMembersUpdate,
@@ -154,6 +180,7 @@ async def add_group_devices(
 @router.delete(
     "/{group_id}/devices/{device_id}",
     status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_admin)],
 )
 async def remove_group_device(
     group_id: int,

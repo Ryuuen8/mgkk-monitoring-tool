@@ -9,6 +9,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    networks:
+      - internal
     restart: "no"
 
   api:
@@ -21,10 +23,17 @@ services:
       REDIS_URL: redis://redis:6379/0
       PROMETHEUS_URL: http://prometheus:9090
       ALERTMANAGER_URL: http://alertmanager:9093
-      WS_AUTH_TOKEN: ${WS_AUTH_TOKEN:-}
+      ALERT_WEBHOOK_TOKEN: ${ALERT_WEBHOOK_TOKEN:?set ALERT_WEBHOOK_TOKEN}
+      OIDC_ISSUER: ${KEYCLOAK_PUBLIC_URL:-https://auth.mgkk.internal}/realms/${KEYCLOAK_REALM:-mgkk}
+      OIDC_AUDIENCE: mgkk-api
+      OIDC_JWKS_URL: http://keycloak:8080/realms/${KEYCLOAK_REALM:-mgkk}/protocol/openid-connect/certs
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-${CREDENTIAL_ENCRYPTION_KEY:-}}
-    ports:
-      - "127.0.0.1:8000:8000"
+      ENCRYPTION_KEY_OLD: ${ENCRYPTION_KEY_OLD:-}
+    volumes:
+      - ./profiles:/app/profiles
+    networks:
+      - internal
+      - edge
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -50,11 +59,16 @@ services:
       REDIS_URL: redis://redis:6379/0
       WORKER_TICK_SECONDS: ${WORKER_TICK_SECONDS:-5}
       WORKER_METRICS_PORT: ${WORKER_METRICS_PORT:-9101}
+      WORKER_MAX_CONCURRENCY: ${WORKER_MAX_CONCURRENCY:-32}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-${CREDENTIAL_ENCRYPTION_KEY:-}}
+      ENCRYPTION_KEY_OLD: ${ENCRYPTION_KEY_OLD:-}
+    volumes:
+      - ./profiles:/app/profiles
     cap_add:
       - NET_RAW
-    ports:
-      - "127.0.0.1:${WORKER_METRICS_PORT:-9101}:${WORKER_METRICS_PORT:-9101}"
+    networks:
+      - internal
+      - edge
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -75,8 +89,11 @@ services:
       SYSLOG_PORT: 5514
       SYSLOG_MIN_SEVERITY: ${SYSLOG_MIN_SEVERITY:-5}
     ports:
-      - "${SYSLOG_PORT:-5514}:5514/udp"
-      - "${SYSLOG_PORT:-5514}:5514/tcp"
+      - "${SYSLOG_BIND:-127.0.0.1}:${SYSLOG_PORT:-5514}:5514/udp"
+      - "${SYSLOG_BIND:-127.0.0.1}:${SYSLOG_PORT:-5514}:5514/tcp"
+    networks:
+      - internal
+      - edge
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -92,8 +109,8 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-mgkk}
       POSTGRES_USER: ${POSTGRES_USER:-mgkk}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-dev-password}
-    ports:
-      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    networks:
+      - internal
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -103,11 +120,105 @@ services:
       retries: 10
     restart: unless-stopped
 
+  keycloak-db-init:
+    image: postgres:17-alpine
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-mgkk}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-local-dev-password}
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        psql -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='keycloak'" | grep -q 1 \
+          || psql -d postgres -c "CREATE DATABASE keycloak"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - internal
+    restart: "no"
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4.0
+    command: ["start", "--import-realm"]
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: ${POSTGRES_USER:-mgkk}
+      KC_DB_PASSWORD: ${POSTGRES_PASSWORD:-local-dev-password}
+      KC_HOSTNAME: ${KEYCLOAK_PUBLIC_URL:-https://auth.mgkk.internal}
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      KC_HEALTH_ENABLED: "true"
+      KC_METRICS_ENABLED: "false"
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USERNAME:-kcadmin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?set KEYCLOAK_ADMIN_PASSWORD}
+      JAVA_OPTS_APPEND: ${KEYCLOAK_JAVA_OPTS_APPEND:-}
+    volumes:
+      - ./deploy/keycloak/realm-mgkk.json:/opt/keycloak/data/import/realm-mgkk.json:ro
+    networks:
+      - internal
+      - edge
+    depends_on:
+      keycloak-db-init:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - /bin/bash
+        - -c
+        - "exec 3<>/dev/tcp/127.0.0.1/9000; printf 'GET /health/ready HTTP/1.0\\r\\n\\r\\n' >&3; grep -q 'UP' <&3"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
+  keycloak-config:
+    image: python:3.13-slim
+    entrypoint: ["python", "/config/configure_keycloak.py"]
+    environment:
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_PUBLIC_URL: ${KEYCLOAK_PUBLIC_URL:-https://auth.mgkk.internal}
+      KEYCLOAK_REALM: ${KEYCLOAK_REALM:-mgkk}
+      KEYCLOAK_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USERNAME:-kcadmin}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?set KEYCLOAK_ADMIN_PASSWORD}
+      MONITOR_PUBLIC_URL: ${MONITOR_PUBLIC_URL:-https://monitor.mgkk.internal}
+      KEYCLOAK_DEV_ORIGIN: ${KEYCLOAK_DEV_ORIGIN:-}
+      KEYCLOAK_AD_FEDERATION_ENABLED: ${KEYCLOAK_AD_FEDERATION_ENABLED:-false}
+      KEYCLOAK_AD_VENDOR: ${KEYCLOAK_AD_VENDOR:-ad}
+      KEYCLOAK_AD_URL: ${KEYCLOAK_AD_URL:-}
+      KEYCLOAK_AD_BIND_DN: ${KEYCLOAK_AD_BIND_DN:-}
+      KEYCLOAK_AD_BIND_CREDENTIAL: ${KEYCLOAK_AD_BIND_CREDENTIAL:-}
+      KEYCLOAK_AD_USERS_DN: ${KEYCLOAK_AD_USERS_DN:-}
+      KEYCLOAK_AD_GROUPS_DN: ${KEYCLOAK_AD_GROUPS_DN:-}
+      KEYCLOAK_AD_USE_STARTTLS: ${KEYCLOAK_AD_USE_STARTTLS:-false}
+      KEYCLOAK_AD_SYNC_ON_START: ${KEYCLOAK_AD_SYNC_ON_START:-true}
+      KEYCLOAK_AD_USERNAME_ATTRIBUTE: ${KEYCLOAK_AD_USERNAME_ATTRIBUTE:-}
+      KEYCLOAK_AD_RDN_ATTRIBUTE: ${KEYCLOAK_AD_RDN_ATTRIBUTE:-}
+      KEYCLOAK_AD_UUID_ATTRIBUTE: ${KEYCLOAK_AD_UUID_ATTRIBUTE:-}
+      KEYCLOAK_AD_USER_OBJECT_CLASSES: ${KEYCLOAK_AD_USER_OBJECT_CLASSES:-}
+      KEYCLOAK_AD_GROUP_OBJECT_CLASSES: ${KEYCLOAK_AD_GROUP_OBJECT_CLASSES:-}
+      KEYCLOAK_DEV_USERS: ${KEYCLOAK_DEV_USERS:-false}
+      KEYCLOAK_DEV_PASSWORD: ${KEYCLOAK_DEV_PASSWORD:-}
+    volumes:
+      - ./deploy/keycloak/configure_keycloak.py:/config/configure_keycloak.py:ro
+    networks:
+      - internal
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    restart: "no"
+
   redis:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes"]
-    ports:
-      - "127.0.0.1:6379:6379"
+    networks:
+      - internal
     volumes:
       - redis-data:/data
     healthcheck:
@@ -123,11 +234,12 @@ services:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=45d
-    ports:
-      - "127.0.0.1:9090:9090"
+    networks:
+      - internal
     volumes:
       - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./deploy/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - ./deploy/prometheus/rules:/etc/prometheus/rules:ro
       - prometheus-data:/prometheus
     depends_on:
       api:
@@ -144,11 +256,13 @@ services:
       SMTP_USERNAME: ${SMTP_USERNAME:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_REQUIRE_TLS: ${SMTP_REQUIRE_TLS:-false}
-      SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-https://hooks.slack.com/services/REPLACE/REPLACE/REPLACE}
-      SLACK_CHANNEL: ${SLACK_CHANNEL:-#alerts}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-123456789:REPLACE_WITH_BOT_TOKEN}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-123456789}
       ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-http://api:8000/api/v1/alerts/webhook}
-    ports:
-      - "127.0.0.1:9093:9093"
+      ALERT_WEBHOOK_TOKEN: ${ALERT_WEBHOOK_TOKEN:?set ALERT_WEBHOOK_TOKEN}
+    networks:
+      - internal
+      - egress
     volumes:
       - ./deploy/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml.tmpl:ro
       - ./deploy/alertmanager/entrypoint.sh:/etc/alertmanager/entrypoint.sh:ro
@@ -164,8 +278,10 @@ services:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-local-dev-password}
       GF_USERS_ALLOW_SIGN_UP: "false"
-    ports:
-      - "127.0.0.1:3000:3000"
+      GF_SERVER_ROOT_URL: ${GRAFANA_PUBLIC_URL:-https://grafana.mgkk.internal}
+    networks:
+      - internal
+      - edge
     volumes:
       - grafana-data:/var/lib/grafana
       - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
@@ -174,9 +290,73 @@ services:
       - prometheus
     restart: unless-stopped
 
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-}
+        VITE_OIDC_AUTHORITY: ${VITE_OIDC_AUTHORITY:-${KEYCLOAK_PUBLIC_URL:-https://auth.mgkk.internal}/realms/${KEYCLOAK_REALM:-mgkk}}
+        VITE_OIDC_CLIENT_ID: ${VITE_OIDC_CLIENT_ID:-mgkk-web}
+        VITE_OIDC_REDIRECT_URI: ${VITE_OIDC_REDIRECT_URI:-${MONITOR_PUBLIC_URL:-https://monitor.mgkk.internal}/}
+        VITE_OIDC_POST_LOGOUT_REDIRECT_URI: ${VITE_OIDC_POST_LOGOUT_REDIRECT_URI:-${MONITOR_PUBLIC_URL:-https://monitor.mgkk.internal}/}
+    networks:
+      - edge
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.10-alpine
+    environment:
+      MONITOR_HOST: ${MONITOR_HOST:-monitor.mgkk.internal}
+      AUTH_HOST: ${AUTH_HOST:-auth.mgkk.internal}
+      GRAFANA_HOST: ${GRAFANA_HOST:-grafana.mgkk.internal}
+      TLS_CERT_FILE: ${TLS_CERT_FILE:-/certs/tls.crt}
+      TLS_KEY_FILE: ${TLS_KEY_FILE:-/certs/tls.key}
+    ports:
+      - "${CADDY_HTTP_PORT:-80}:80"
+      - "${CADDY_HTTPS_PORT:-443}:443"
+      - "${CADDY_HTTPS_PORT:-443}:443/udp"
+    networks:
+      - edge
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${TLS_CERT_DIR:-./.lab/certs}:/certs:ro
+      - caddy-data:/data
+    depends_on:
+      api:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      grafana:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
 volumes:
   postgres-data:
   redis-data:
   prometheus-data:
   alertmanager-data:
   grafana-data:
+  caddy-data:
+
+networks:
+  edge:
+    driver: bridge
+  internal:
+    driver: bridge
+    internal: true
+  egress:
+    driver: bridge

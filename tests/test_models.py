@@ -1,5 +1,5 @@
 import pytest
-from app.models import Device, DeviceGroup, DeviceType, Site
+from app.models import Device, DeviceGroup, DeviceType, OsFamily, Site
 from app.schemas import DeviceCreate, DeviceDetail, DeviceRead
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -24,6 +24,10 @@ async def test_create_device_with_defaults(session):
     assert dev.device_type is DeviceType.OTHER
     assert dev.is_active is True
     assert dev.poll_interval_seconds == 60
+    assert dev.ping_count == 5
+    assert dev.ping_timeout_seconds == 2.0
+    assert dev.profile is None
+    assert dev.profile_pinned is False
     assert dev.tags == {}
     assert dev.created_at is not None
 
@@ -121,6 +125,44 @@ async def test_poll_interval_check(session):
     )
     with pytest.raises(IntegrityError):
         await session.commit()
+
+
+async def test_ping_count_check(session):
+    site = await make_site(session)
+    session.add(
+        Device(site_id=site.id, name="x", mgmt_ip="10.0.0.1", ping_count=0)
+    )
+    with pytest.raises(IntegrityError):
+        await session.commit()
+
+
+async def test_ping_timeout_check(session):
+    site = await make_site(session)
+    session.add(
+        Device(
+            site_id=site.id,
+            name="x",
+            mgmt_ip="10.0.0.1",
+            ping_timeout_seconds=0.01,
+        )
+    )
+    with pytest.raises(IntegrityError):
+        await session.commit()
+
+
+async def test_other_os_family_is_stored(session):
+    site = await make_site(session)
+    device = Device(
+        site_id=site.id,
+        name="other-os",
+        mgmt_ip="10.0.0.1",
+        os_family=OsFamily.OTHER,
+    )
+    session.add(device)
+    await session.commit()
+    await session.refresh(device)
+
+    assert device.os_family is OsFamily.OTHER
 
 
 async def test_groups_many_to_many(session):

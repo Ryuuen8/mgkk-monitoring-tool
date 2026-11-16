@@ -1,0 +1,20 @@
+groups:
+  - name: mgkk-interface-rates
+    interval: 30s
+    rules:
+      - record: interface_in_bits_per_second
+        expr: rate(interface_in_octets_total[5m]) * 8
+
+      - record: interface_out_bits_per_second
+        expr: rate(interface_out_octets_total[5m]) * 8
+
+      # Keep the series only when the speed is known and non-zero.
+      - record: interface_in_utilization_ratio
+        expr: |
+          (interface_in_bits_per_second / interface_speed_bps)
+          and on (device, interface, site) (interface_speed_bps > 0)
+
+      - record: interface_out_utilization_ratio
+        expr: |
+          (interface_out_bits_per_second / interface_speed_bps)
+          and on (device, interface, site) (interface_speed_bps > 0)

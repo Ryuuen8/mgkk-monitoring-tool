@@ -1,4 +1,4 @@
-"""Minimal Alertmanager v2 API client for silences."""
+"""Minimal Alertmanager v2 API client for silences and pushed alerts."""
 
 import logging
 import os
@@ -73,3 +73,9 @@ async def expire_silence(silence_id: str) -> None:
 async def list_silences() -> list[dict[str, Any]]:
     result = await _request("GET", "/api/v2/silences")
     return result if isinstance(result, list) else []
+
+
+async def post_alerts(alerts: list[dict[str, Any]]) -> None:
+    if not alerts:
+        return
+    await _request("POST", "/api/v2/alerts", alerts)

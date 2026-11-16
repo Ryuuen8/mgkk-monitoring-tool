@@ -13,13 +13,14 @@ from datetime import datetime
 from typing import Any
 
 from dotenv import load_dotenv
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from app.db.session import SessionLocal
 from app.models import Device, SyslogEvent
-from app.services import events
+from app.services import alertmanager, events
+from app.syslog.alerts import build_alert
 from app.syslog.parsers import is_critical, parse_syslog
 
 logger = logging.getLogger(__name__)
@@ -36,16 +37,28 @@ def _canonical_ip(value: str) -> str:
         return value
 
 
-async def _match_device(session: AsyncSession, source_ip: str) -> Device | None:
+async def _match_device(
+    session: AsyncSession, source_ip: str, hostname: str | None = None
+) -> Device | None:
     try:
         address = ipaddress.ip_address(source_ip)
     except ValueError:
-        return None
-    return await session.scalar(
-        select(Device)
-        .where(Device.mgmt_ip == address)
-        .options(selectinload(Device.site))
-    )
+        address = None
+    if address is not None:
+        device = await session.scalar(
+            select(Device)
+            .where(Device.mgmt_ip == address)
+            .options(selectinload(Device.site), selectinload(Device.parent))
+        )
+        if device is not None:
+            return device
+    if hostname:
+        return await session.scalar(
+            select(Device)
+            .where(or_(Device.name == hostname, Device.hostname == hostname))
+            .options(selectinload(Device.site), selectinload(Device.parent))
+        )
+    return None
 
 
 async def process_message(
@@ -68,7 +81,7 @@ async def process_message(
 
     source = _canonical_ip(source_ip)
     async with session_factory() as session:
-        device = await _match_device(session, source)
+        device = await _match_device(session, source, parsed.hostname)
         row = SyslogEvent(
             device_id=device.id if device is not None else None,
             source_ip=source,
@@ -82,6 +95,7 @@ async def process_message(
             occurred_at=parsed.occurred_at,
         )
         session.add(row)
+        alert = build_alert(parsed, device, source)
         await session.commit()
         payload: dict[str, Any] = {
             "syslog_id": str(row.public_id),
@@ -98,6 +112,11 @@ async def process_message(
             "occurred_at": parsed.occurred_at.isoformat(),
         }
     await events.publish_event("syslog_event", payload)
+    if alert is not None:
+        try:
+            await alertmanager.post_alerts([alert])
+        except alertmanager.AlertmanagerError as exc:
+            logger.warning("Could not post syslog alert: %s", exc)
     return True
 
 

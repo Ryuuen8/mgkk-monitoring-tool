@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { getAccessToken } from "../auth/token";
 
 export type LiveEvent = {
   type: string;
@@ -23,12 +24,9 @@ export type LiveEvent = {
 
 type Handler = (event: LiveEvent) => void;
 
-const TOKEN = import.meta.env.VITE_WS_AUTH_TOKEN as string | undefined;
-
 function eventUrl(): string {
   const protocol = window.location.protocol === "https:" ? "wss" : "ws";
-  const query = TOKEN ? `?token=${encodeURIComponent(TOKEN)}` : "";
-  return `${protocol}://${window.location.host}/api/v1/ws/events${query}`;
+  return `${protocol}://${window.location.host}/api/v1/ws/events`;
 }
 
 /** Subscribe to `/api/v1/ws/events` with reconnect and a stable callback. */
@@ -43,7 +41,11 @@ export function useLiveEvents(handler: Handler): void {
     let closed = false;
 
     const connect = () => {
-      socket = new WebSocket(eventUrl());
+      const token = getAccessToken();
+      socket = new WebSocket(
+        eventUrl(),
+        token ? ["bearer", token] : undefined,
+      );
       socket.onopen = () => {
         attempt = 0;
       };

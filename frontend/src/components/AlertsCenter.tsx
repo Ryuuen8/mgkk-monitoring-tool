@@ -9,10 +9,21 @@ import {
 } from "../api/client";
 import { useLiveEvents } from "../hooks/useLiveEvents";
 
-type Tab = "active" | "history" | "maintenance" | "syslog";
+type Tab = "active" | "history" | "maintenance" | "syslog" | "silences";
 type ScopeType = "device" | "group" | "site";
 
+type Silence = {
+  id?: string;
+  status?: { state?: string };
+  matchers?: { name?: string; value?: string; isRegex?: boolean }[];
+  startsAt?: string;
+  endsAt?: string;
+  createdBy?: string;
+  comment?: string;
+};
+
 type Props = {
+  canOperate: boolean;
   onOpenDevice: (id: string) => void;
 };
 
@@ -76,7 +87,7 @@ function defaultEnd(): string {
   return toLocalInput(date);
 }
 
-function AlertsCenter({ onOpenDevice }: Props) {
+function AlertsCenter({ canOperate, onOpenDevice }: Props) {
   const [tab, setTab] = useState<Tab>("active");
   const [severityFilter, setSeverityFilter] = useState("");
   const [message, setMessage] = useState<{
@@ -90,6 +101,10 @@ function AlertsCenter({ onOpenDevice }: Props) {
   const [startsAt, setStartsAt] = useState(defaultStart);
   const [endsAt, setEndsAt] = useState(defaultEnd);
   const [suppress, setSuppress] = useState(true);
+
+  const [silenceAlert, setSilenceAlert] = useState<AlertEvent | null>(null);
+  const [silenceHours, setSilenceHours] = useState("4");
+  const [silenceComment, setSilenceComment] = useState("");
 
   const queryClient = useQueryClient();
 
@@ -182,6 +197,19 @@ function AlertsCenter({ onOpenDevice }: Props) {
       return response.data.items;
     },
     refetchInterval: 15_000,
+  });
+
+  const silencesQuery = useQuery({
+    queryKey: ["silences"],
+    enabled: tab === "silences",
+    queryFn: async () => {
+      const response = (await api.GET("/api/v1/silences")) as {
+        data?: Silence[];
+        error?: unknown;
+      };
+      if (response.error) throw new Error(errorMessage(response.error));
+      return response.data ?? [];
+    },
   });
 
   const targets = useMemo(() => {
@@ -303,9 +331,80 @@ function AlertsCenter({ onOpenDevice }: Props) {
     return targetNames.get(id) ?? id;
   };
 
+  const draftSilence = (alert: AlertEvent) => {
+    setSilenceAlert(alert);
+    setSilenceComment("");
+    setTab("silences");
+    setMessage(null);
+  };
+
+  const createSilence = async (event: FormEvent) => {
+    event.preventDefault();
+    setMessage(null);
+    if (!silenceAlert) return;
+    const hours = Number(silenceHours);
+    if (!Number.isFinite(hours) || hours <= 0) {
+      setMessage({ tone: "error", text: "Choose a valid silence duration." });
+      return;
+    }
+    const start = new Date();
+    const matchers = [
+      { name: "alertname", value: silenceAlert.alertname, isRegex: false },
+    ];
+    if (silenceAlert.device_name) {
+      matchers.push({
+        name: "device",
+        value: silenceAlert.device_name,
+        isRegex: false,
+      });
+    }
+    if (silenceAlert.site) {
+      matchers.push({ name: "site", value: silenceAlert.site, isRegex: false });
+    }
+    try {
+      const response = await api.POST("/api/v1/silences", {
+        body: {
+          matchers,
+          starts_at: start.toISOString(),
+          ends_at: new Date(start.getTime() + hours * 3_600_000).toISOString(),
+          created_by: "operator",
+          comment:
+            silenceComment.trim() ||
+            `${silenceAlert.alertname} on ${
+              silenceAlert.device_name ?? "device"
+            }`,
+        },
+      });
+      if (response.error) throw new Error(errorMessage(response.error));
+      setSilenceAlert(null);
+      setSilenceComment("");
+      setMessage({ tone: "success", text: "Silence created." });
+      void queryClient.invalidateQueries({ queryKey: ["silences"] });
+    } catch (reason: unknown) {
+      setMessage({ tone: "error", text: errorMessage(reason) });
+    }
+  };
+
+  const deleteSilence = async (silence: Silence) => {
+    if (!silence.id) return;
+    if (!window.confirm("End this silence now?")) return;
+    setMessage(null);
+    try {
+      const response = await api.DELETE(
+        "/api/v1/silences/{silence_id}",
+        { params: { path: { silence_id: silence.id } } },
+      );
+      if (response.error) throw new Error(errorMessage(response.error));
+      void queryClient.invalidateQueries({ queryKey: ["silences"] });
+    } catch (reason: unknown) {
+      setMessage({ tone: "error", text: errorMessage(reason) });
+    }
+  };
+
   const alerts = alertsQuery.data ?? [];
   const windows = windowsQuery.data ?? [];
   const syslog = syslogQuery.data ?? [];
+  const silences = silencesQuery.data ?? [];
 
   return (
     <section className="page-section" aria-labelledby="alerts-title">
@@ -337,6 +436,7 @@ function AlertsCenter({ onOpenDevice }: Props) {
             ["active", "Active"],
             ["history", "History"],
             ["maintenance", "Maintenance"],
+            ["silences", "Silences"],
             ["syslog", "Syslog"],
           ] as [Tab, string][]
         ).map(([value, label]) => (
@@ -460,7 +560,16 @@ function AlertsCenter({ onOpenDevice }: Props) {
                         </td>
                         <td>
                           <div className="row-actions">
-                            {alert.status === "firing" &&
+                            {canOperate && alert.status === "firing" && (
+                              <button
+                                className="link-button"
+                                onClick={() => draftSilence(alert)}
+                              >
+                                Silence
+                              </button>
+                            )}
+                            {canOperate &&
+                              alert.status === "firing" &&
                               !alert.acknowledged_at && (
                                 <button
                                   className="link-button"
@@ -491,6 +600,7 @@ function AlertsCenter({ onOpenDevice }: Props) {
 
       {tab === "maintenance" && (
         <>
+          {canOperate && (
           <form className="form-card window-form" onSubmit={createWindow}>
             <h2>New maintenance window</h2>
             <div className="form-grid">
@@ -561,6 +671,7 @@ function AlertsCenter({ onOpenDevice }: Props) {
               </button>
             </div>
           </form>
+          )}
 
           {windowsQuery.error && (
             <p className="banner banner-error">
@@ -572,7 +683,11 @@ function AlertsCenter({ onOpenDevice }: Props) {
           ) : windows.length === 0 ? (
             <div className="empty-state">
               <h2>No maintenance windows</h2>
-              <p>Create a window to silence alerts during planned work.</p>
+              <p>
+                {canOperate
+                  ? "Create a window to silence alerts during planned work."
+                  : "No planned-work windows are scheduled."}
+              </p>
             </div>
           ) : (
             <div className="table-wrap">
@@ -611,13 +726,135 @@ function AlertsCenter({ onOpenDevice }: Props) {
                         )}
                       </td>
                       <td>
+                        {canOperate && (
+                          <div className="row-actions">
+                            <button
+                              className="link-button link-danger"
+                              onClick={() => void deleteWindow(window)}
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+
+      {tab === "silences" && (
+        <>
+          {canOperate && silenceAlert && (
+            <form className="form-card window-form" onSubmit={createSilence}>
+              <h2>Silence {silenceAlert.alertname}</h2>
+              <p className="muted">
+                {silenceAlert.device_name ?? "Unknown device"}
+                {silenceAlert.site ? ` · ${silenceAlert.site}` : ""}
+              </p>
+              <div className="form-grid">
+                <label className="field">
+                  Duration
+                  <select
+                    value={silenceHours}
+                    onChange={(event) => setSilenceHours(event.target.value)}
+                  >
+                    <option value="1">1 hour</option>
+                    <option value="4">4 hours</option>
+                    <option value="8">8 hours</option>
+                    <option value="24">24 hours</option>
+                    <option value="72">72 hours</option>
+                  </select>
+                </label>
+                <label className="field">
+                  Comment
+                  <input
+                    value={silenceComment}
+                    onChange={(event) => setSilenceComment(event.target.value)}
+                    placeholder="Change ticket or reason"
+                  />
+                </label>
+              </div>
+              <div className="form-actions">
+                <button className="button button-primary" type="submit">
+                  Create silence
+                </button>
+                <button
+                  className="link-button"
+                  type="button"
+                  onClick={() => setSilenceAlert(null)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+
+          {silencesQuery.error && (
+            <p className="banner banner-error">
+              {errorMessage(silencesQuery.error)}
+            </p>
+          )}
+          {silencesQuery.isPending ? (
+            <p className="muted">Loading silences…</p>
+          ) : silences.length === 0 ? (
+            <div className="empty-state">
+              <h2>No active silences</h2>
+              <p>
+                {canOperate
+                  ? "Use Silence on an active alert to mute its notifications for a set period."
+                  : "No alert notifications are currently muted."}
+              </p>
+            </div>
+          ) : (
+            <div className="table-wrap">
+              <table className="device-table">
+                <thead>
+                  <tr>
+                    <th>State</th>
+                    <th>Matchers</th>
+                    <th>Comment</th>
+                    <th>Starts</th>
+                    <th>Ends</th>
+                    <th>Created by</th>
+                    <th aria-label="Actions" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {silences.map((silence, index) => (
+                    <tr key={silence.id ?? index}>
+                      <td>
+                        <span className="tag">
+                          {silence.status?.state ?? "unknown"}
+                        </span>
+                      </td>
+                      <td className="mono">
+                        {(silence.matchers ?? [])
+                          .map(
+                            (matcher) =>
+                              `${matcher.name ?? "?"}=${matcher.value ?? "?"}`,
+                          )
+                          .join(", ") || "—"}
+                      </td>
+                      <td>{silence.comment ?? "—"}</td>
+                      <td className="mono">
+                        {formatTimestamp(silence.startsAt)}
+                      </td>
+                      <td className="mono">{formatTimestamp(silence.endsAt)}</td>
+                      <td>{silence.createdBy ?? "—"}</td>
+                      <td>
                         <div className="row-actions">
-                          <button
-                            className="link-button link-danger"
-                            onClick={() => void deleteWindow(window)}
-                          >
-                            Delete
-                          </button>
+                          {canOperate && silence.id && (
+                            <button
+                              className="link-button link-danger"
+                              onClick={() => void deleteSilence(silence)}
+                            >
+                              End
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>

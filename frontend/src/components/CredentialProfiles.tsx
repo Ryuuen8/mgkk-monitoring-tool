@@ -31,7 +31,7 @@ const EMPTY_FORM: ProfileForm = {
   username: "",
   secret: "",
   auth_protocol: "sha",
-  privacy_protocol: "none",
+  privacy_protocol: "aes128",
   privacy_secret: "",
   port: "161",
   verify_tls: true,
@@ -49,6 +49,8 @@ function profileTypeLabel(type: CredentialType): string {
       return "Cisco RESTCONF";
     case "cisco_ssh":
       return "Cisco SSH";
+    case "ssh":
+      return "SSH (read-only)";
   }
 }
 
@@ -98,7 +100,7 @@ function CredentialProfiles({ onDevices }: CredentialProfilesProps) {
       username: profile.username ?? "",
       secret: "",
       auth_protocol: profile.auth_protocol ?? "sha",
-      privacy_protocol: profile.privacy_protocol ?? "none",
+      privacy_protocol: "aes128",
       privacy_secret: "",
       port: String(profile.port),
       verify_tls: profile.verify_tls,
@@ -112,11 +114,11 @@ function CredentialProfiles({ onDevices }: CredentialProfilesProps) {
       ...current,
       credential_type: type,
       port:
-        type === "routeros_api" ||
-        type === "cisco_restconf" ||
-        type === "cisco_ssh"
-          ? "443"
-          : "161",
+        type === "cisco_ssh" || type === "ssh"
+          ? "22"
+          : type === "routeros_api" || type === "cisco_restconf"
+            ? "443"
+            : "161",
     }));
   };
 
@@ -292,6 +294,7 @@ function CredentialProfiles({ onDevices }: CredentialProfilesProps) {
                   <option value="routeros_api">RouterOS API</option>
                   <option value="cisco_restconf">Cisco RESTCONF</option>
                   <option value="cisco_ssh">Cisco SSH</option>
+                  <option value="ssh">SSH (read-only)</option>
                 </select>
               </label>
               {form.credential_type !== "snmp_v2c" && (
@@ -371,8 +374,7 @@ function CredentialProfiles({ onDevices }: CredentialProfilesProps) {
                         }))
                       }
                     >
-                      <option value="none">No privacy</option>
-                      <option value="aes128">AES-128</option>
+                      <option value="aes128">AES-128 (required)</option>
                     </select>
                   </label>
                   {form.privacy_protocol === "aes128" && (
@@ -421,8 +423,8 @@ function CredentialProfiles({ onDevices }: CredentialProfilesProps) {
                 />
               </label>
             </div>
-            {form.credential_type !== "snmp_v2c" &&
-              form.credential_type !== "snmp_v3" && (
+            {(form.credential_type === "routeros_api" ||
+              form.credential_type === "cisco_restconf") && (
               <label className="checkbox">
                 <input
                   type="checkbox"
@@ -507,14 +509,16 @@ function CredentialProfiles({ onDevices }: CredentialProfilesProps) {
                   <td className="mono">{profile.port}</td>
                   <td>
                     {profile.credential_type === "routeros_api" ||
-                    profile.credential_type === "cisco_restconf" ||
-                    profile.credential_type === "cisco_ssh"
+                    profile.credential_type === "cisco_restconf"
                       ? profile.verify_tls
                         ? "HTTPS · verified"
                         : "HTTPS · unverified"
-                      : profile.credential_type === "snmp_v3"
-                        ? `SNMPv3 · ${profile.auth_protocol?.toUpperCase()} / ${profile.privacy_protocol?.toUpperCase()}`
-                        : "SNMPv2c"}
+                      : profile.credential_type === "cisco_ssh" ||
+                          profile.credential_type === "ssh"
+                        ? "SSH"
+                        : profile.credential_type === "snmp_v3"
+                          ? `SNMPv3 · ${profile.auth_protocol?.toUpperCase()} / ${profile.privacy_protocol?.toUpperCase()}`
+                          : "SNMPv2c"}
                   </td>
                   <td>
                     <div className="row-actions">

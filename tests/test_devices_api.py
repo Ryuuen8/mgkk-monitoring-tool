@@ -51,6 +51,38 @@ async def test_create_device_returns_detail(client: AsyncClient):
     assert body["parent"] is None
 
 
+async def test_create_device_persists_profile_and_ping_settings(
+    client: AsyncClient,
+):
+    site = await make_site(client)
+    response = await make_device(
+        client,
+        site["id"],
+        name="edge-switch",
+        os_family="other",
+        serial_number="SN123456",
+        profile=" Cisco-IOSXE ",
+        ping_count=9,
+        ping_timeout_seconds=0.5,
+    )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["os_family"] == "other"
+    assert body["serial_number"] == "SN123456"
+    assert body["profile"] == "Cisco-IOSXE"
+    assert body["profile_pinned"] is True
+    assert body["ping_count"] == 9
+    assert body["ping_timeout_seconds"] == 0.5
+
+    cleared = await client.patch(
+        f"/api/devices/{body['id']}", json={"profile": None}
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["profile"] is None
+    assert cleared.json()["profile_pinned"] is False
+
+
 async def test_get_device_detail(client: AsyncClient):
     site = await make_site(client)
     created = (await make_device(client, site["id"])).json()
@@ -222,6 +254,40 @@ async def test_patch_device_cannot_be_its_own_parent(client: AsyncClient):
     assert response.json()["detail"] == "device cannot be its own parent"
 
 
+async def test_patch_device_rejects_parent_cycles(client: AsyncClient):
+    site = await make_site(client)
+    root = (await make_device(client, site["id"], name="root")).json()
+    middle = (
+        await make_device(
+            client,
+            site["id"],
+            name="middle",
+            mgmt_ip="10.0.0.2",
+            parent_device_id=root["id"],
+        )
+    ).json()
+    leaf = (
+        await make_device(
+            client,
+            site["id"],
+            name="leaf",
+            mgmt_ip="10.0.0.3",
+            parent_device_id=middle["id"],
+        )
+    ).json()
+
+    cycle = await client.patch(
+        f"/api/devices/{root['id']}", json={"parent_device_id": leaf["id"]}
+    )
+    assert cycle.status_code == 422
+    assert "cycle" in cycle.json()["detail"].lower()
+
+    moved = await client.patch(
+        f"/api/devices/{leaf['id']}", json={"parent_device_id": root["id"]}
+    )
+    assert moved.status_code == 200
+
+
 async def test_patch_null_required_field_returns_422(client: AsyncClient):
     site = await make_site(client)
     created = (await make_device(client, site["id"])).json()
@@ -231,6 +297,26 @@ async def test_patch_null_required_field_returns_422(client: AsyncClient):
     )
     assert response.status_code == 422
     assert "fields may not be null" in response.json()["detail"]
+
+
+async def test_patch_null_ping_settings_returns_422(client: AsyncClient):
+    site = await make_site(client)
+    created = (
+        await make_device(
+            client, site["id"], ping_count=9, ping_timeout_seconds=1.5
+        )
+    ).json()
+
+    for field in ("ping_count", "ping_timeout_seconds"):
+        response = await client.patch(
+            f"/api/devices/{created['id']}", json={field: None}
+        )
+        assert response.status_code == 422, response.text
+        assert "fields may not be null" in response.json()["detail"]
+
+    unchanged = await client.get(f"/api/devices/{created['id']}")
+    assert unchanged.json()["ping_count"] == 9
+    assert unchanged.json()["ping_timeout_seconds"] == 1.5
 
 
 async def test_patch_missing_device_returns_404(client: AsyncClient):

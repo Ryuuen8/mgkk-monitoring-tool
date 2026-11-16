@@ -1,0 +1,188 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": { "type": "grafana", "uid": "-- Grafana --" },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "editable": false,
+  "graphTooltip": 0,
+  "id": null,
+  "panels": [
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "short", "min": 0 }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 6, "x": 0, "y": 0 },
+      "id": 1,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "background" },
+      "targets": [
+        { "expr": "sum(interface_oper_status{device=~\"$device\"} == 1)", "legendFormat": "ports up", "refId": "A" },
+        { "expr": "count(interface_oper_status{device=~\"$device\"})", "legendFormat": "ports total", "refId": "B" }
+      ],
+      "title": "Ports up / total",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "gridPos": { "h": 7, "w": 18, "x": 6, "y": 0 },
+      "id": 2,
+      "options": { "showHeader": true, "sortBy": [{ "desc": false, "displayName": "Interface" }] },
+      "targets": [
+        { "expr": "interface_admin_status{device=~\"$device\",interface=~\"$interface\"}", "format": "table", "instant": true, "refId": "A" },
+        { "expr": "interface_oper_status{device=~\"$device\",interface=~\"$interface\"}", "format": "table", "instant": true, "refId": "B" },
+        { "expr": "interface_speed_bps{device=~\"$device\",interface=~\"$interface\"}", "format": "table", "instant": true, "refId": "C" }
+      ],
+      "title": "Port and admin status (admin 1=up 2=down, oper 1=up 2=down)",
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        }
+      ],
+      "type": "table"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "bps", "min": 0 }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 7 },
+      "id": 3,
+      "options": { "legend": { "showLegend": true } },
+      "targets": [
+        { "expr": "interface_in_bits_per_second{device=~\"$device\",interface=~\"$interface\"}", "legendFormat": "{{interface}} in", "refId": "A" },
+        { "expr": "interface_out_bits_per_second{device=~\"$device\",interface=~\"$interface\"}", "legendFormat": "{{interface}} out", "refId": "B" }
+      ],
+      "title": "Per-port traffic",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100 }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 7 },
+      "id": 4,
+      "options": { "legend": { "showLegend": true } },
+      "targets": [
+        { "expr": "interface_in_utilization_ratio{device=~\"$device\",interface=~\"$interface\"} * 100", "legendFormat": "{{interface}} in", "refId": "A" },
+        { "expr": "interface_out_utilization_ratio{device=~\"$device\",interface=~\"$interface\"} * 100", "legendFormat": "{{interface}} out", "refId": "B" }
+      ],
+      "title": "Per-port utilization %",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "cps", "min": 0 }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 15 },
+      "id": 5,
+      "options": { "legend": { "showLegend": true } },
+      "targets": [
+        { "expr": "rate(interface_in_errors_total{device=~\"$device\",interface=~\"$interface\"}[5m])", "legendFormat": "{{interface}} in errors", "refId": "A" },
+        { "expr": "rate(interface_out_errors_total{device=~\"$device\",interface=~\"$interface\"}[5m])", "legendFormat": "{{interface}} out errors", "refId": "B" }
+      ],
+      "title": "Errors",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "cps", "min": 0 }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 15 },
+      "id": 6,
+      "options": { "legend": { "showLegend": true } },
+      "targets": [
+        { "expr": "rate(interface_in_crc_errors_total{device=~\"$device\",interface=~\"$interface\"}[5m])", "legendFormat": "{{interface}} CRC/FCS", "refId": "A" }
+      ],
+      "title": "CRC errors",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "cps", "min": 0 }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 23 },
+      "id": 7,
+      "options": { "legend": { "showLegend": true } },
+      "targets": [
+        { "expr": "rate(interface_in_discards_total{device=~\"$device\",interface=~\"$interface\"}[5m])", "legendFormat": "{{interface}} in discards", "refId": "A" },
+        { "expr": "rate(interface_out_discards_total{device=~\"$device\",interface=~\"$interface\"}[5m])", "legendFormat": "{{interface}} out discards", "refId": "B" }
+      ],
+      "title": "Discards",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": { "defaults": { "unit": "bps", "min": 0 }, "overrides": [] },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 23 },
+      "id": 8,
+      "options": { "legend": { "showLegend": true } },
+      "targets": [
+        { "expr": "interface_speed_bps{device=~\"$device\",interface=~\"$interface\"}", "legendFormat": "{{interface}} speed", "refId": "A" }
+      ],
+      "title": "Port speed",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "fieldConfig": {
+        "defaults": { "unit": "short", "min": -1, "max": 1 },
+        "overrides": []
+      },
+      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 31 },
+      "id": 9,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "background" },
+      "targets": [
+        { "expr": "device_fan_status{device=~\"$device\"}", "legendFormat": "fans {{device}}", "refId": "A" },
+        { "expr": "device_power_supply_status{device=~\"$device\"}", "legendFormat": "PSU {{device}}", "refId": "B" },
+        { "expr": "device_temperature_celsius{device=~\"$device\"}", "legendFormat": "temperature {{device}}", "refId": "C" }
+      ],
+      "title": "Hardware health (fan/PSU 1 ok, 0 alert, -1 n/a · temperature °C)",
+      "type": "stat"
+    }
+  ],
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "tags": ["mgkk", "switch", "network"],
+  "templating": {
+    "list": [
+      {
+        "current": {},
+        "name": "datasource",
+        "options": [],
+        "query": "prometheus",
+        "refresh": 1,
+        "type": "datasource"
+      },
+      {
+        "current": {},
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "definition": "label_values(interface_in_octets_total, device)",
+        "includeAll": true,
+        "multi": true,
+        "name": "device",
+        "query": "label_values(interface_in_octets_total, device)",
+        "refresh": 1,
+        "type": "query"
+      },
+      {
+        "current": {},
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "definition": "label_values(interface_in_octets_total{device=~\"$device\"}, interface)",
+        "includeAll": true,
+        "multi": true,
+        "name": "interface",
+        "query": "label_values(interface_in_octets_total{device=~\"$device\"}, interface)",
+        "refresh": 1,
+        "type": "query"
+      }
+    ]
+  },
+  "time": { "from": "now-24h", "to": "now" },
+  "timezone": "browser",
+  "title": "Switch Health",
+  "uid": "mgkk-switch-health",
+  "version": 1
+}
