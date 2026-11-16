@@ -73,10 +73,15 @@ In a separate terminal:
 ```powershell
 Set-Location frontend
 npm install
+$env:VITE_OIDC_AUTHORITY = "https://auth.mgkk.internal/realms/mgkk"
 npm run dev
 ```
 
 The Vite development server proxies `/api` requests to the API on port 8000.
+Without `VITE_OIDC_AUTHORITY` the UI shows "Login is not configured", so set it
+before starting the server. The default redirect URI is
+`http://localhost:5173/`, which the lab Keycloak client already allows. The
+Docker image gets the same values as build args from the root `.env`.
 Run `npm run lint`, `npm test`, and `npm run build` from `frontend` to check
 the frontend. With the API running, regenerate its TypeScript types with
 `npm run generate:api`. The optional browser test adds a lab device and checks
