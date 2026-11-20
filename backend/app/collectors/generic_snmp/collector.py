@@ -7,6 +7,7 @@ logic.  Vendor OIDs must never be added here.
 
 import logging
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Any
 
 import pysnmp.hlapi.v3arch.asyncio as hlapi
@@ -40,6 +41,16 @@ IDENTITY_OIDS = {
     "object_id": "1.3.6.1.2.1.1.2.0",
     "description": SYSTEM_OIDS["description"],
 }
+
+ENTITY_PHYSICAL_COLUMNS = {
+    "description": "1.3.6.1.2.1.47.1.1.1.1.2",
+    "class": "1.3.6.1.2.1.47.1.1.1.1.5",
+    "software_revision": "1.3.6.1.2.1.47.1.1.1.1.10",
+    "serial_number": "1.3.6.1.2.1.47.1.1.1.1.11",
+    "model_name": "1.3.6.1.2.1.47.1.1.1.1.13",
+}
+IP_ADDR_IF_INDEX = "1.3.6.1.2.1.4.20.1.2"
+IF_PHYS_ADDRESS = "1.3.6.1.2.1.2.2.1.6"
 
 IF_NAME = "1.3.6.1.2.1.31.1.1.1.1"
 INTERFACE_COLUMNS = {
@@ -140,11 +151,32 @@ def _auth_for_profile(profile: CredentialProfile) -> Any:
     )
 
 
-def _auth_for_device(device: Device) -> Any:
+def auth_for_device(device: Device) -> Any:
     profile = device.credential_profile
     if profile is None:
         raise RuntimeError("SNMP device has no credential profile")
     return _auth_for_profile(profile)
+
+
+def vlan_auth(device: Device, vlan: int) -> tuple[Any, Any]:
+    """Return ``(auth, context)`` for one VLAN.
+
+    Cisco keeps BRIDGE-MIB per VLAN: v2c selects it with ``community@vlan``,
+    v3 with a ``vlan-N`` context.  The credential itself is unchanged.
+    """
+    profile = device.credential_profile
+    if profile is None:
+        raise RuntimeError("SNMP device has no credential profile")
+    if profile.credential_type == CredentialType.SNMP_V2C:
+        community = decrypt_secret(profile.secret_ciphertext)
+        return (
+            hlapi.CommunityData(f"{community}@{vlan}", mpModel=1),
+            hlapi.ContextData(),
+        )
+    return (
+        _auth_for_profile(profile),
+        hlapi.ContextData(contextName=f"vlan-{vlan}"),
+    )
 
 
 async def open_target(
@@ -161,7 +193,7 @@ async def open_target(
             timeout=timeout,
             retries=retries,
         )
-        return engine, _auth_for_device(device), target
+        return engine, auth_for_device(device), target
     except Exception:
         engine.close_dispatcher()
         raise
@@ -196,6 +228,157 @@ async def probe_identity(
     )
 
 
+@dataclass(frozen=True)
+class DeviceIdentity:
+    """Identity fields read during discovery."""
+
+    sys_name: str | None = None
+    sys_descr: str | None = None
+    sys_object_id: str | None = None
+    mac: str | None = None
+    model: str | None = None
+    serial_number: str | None = None
+    software_revision: str | None = None
+    entity_description: str | None = None
+
+    @property
+    def entity_model(self) -> str | None:
+        parts = [
+            value
+            for value in (self.model, self.entity_description)
+            if value
+        ]
+        return " | ".join(parts) if parts else None
+
+
+def _format_mac(value: Any) -> str | None:
+    raw = octet_bytes(value)
+    if not raw or len(raw) != 6 or set(raw) in ({0}, {0xFF}):
+        return None
+    return ":".join(f"{octet:02x}" for octet in raw)
+
+
+def _entity_index(oid_suffix: str) -> int | None:
+    try:
+        return int(oid_suffix.rsplit(".", 1)[-1])
+    except ValueError:
+        return None
+
+
+def _pick_entity_index(
+    classes: dict[str, Any],
+    descriptions: dict[str, Any],
+    models: dict[str, Any],
+) -> str | None:
+    indexes = set(classes) | set(descriptions) | set(models)
+    if not indexes:
+        return None
+    chassis = [
+        suffix for suffix in indexes if snmp_int(classes.get(suffix)) == 3
+    ]
+    if chassis:
+        return min(chassis)
+    non_port = [
+        suffix
+        for suffix in indexes
+        if snmp_int(classes.get(suffix)) not in {9, 10}
+        and (
+            text_value(models.get(suffix)) is not None
+            or text_value(descriptions.get(suffix)) is not None
+        )
+    ]
+    return min(non_port) if non_port else None
+
+
+async def _safe_get(
+    engine: Any, auth: Any, target: Any, oid: str
+) -> Any | None:
+    try:
+        return (await snmp_get(engine, auth, target, [oid])).get(oid)
+    except OSError:
+        return None
+
+
+async def _safe_walk_raw(
+    engine: Any, auth: Any, target: Any, base_oid: str
+) -> dict[str, Any]:
+    try:
+        return await snmp_walk_raw(engine, auth, target, base_oid)
+    except OSError:
+        return {}
+
+
+async def probe_identity_details(
+    address: str, profile: CredentialProfile, *, timeout: float = 2.0
+) -> DeviceIdentity:
+    """Read system, ENTITY-MIB chassis, and management MAC identity.
+
+    The sysObjectID/sysDescr GET is required so a wrong credential still falls
+    through to the next profile. Optional tables are best-effort because agents
+    often omit ENTITY-MIB or restrict the address table.
+    """
+    engine = hlapi.SnmpEngine()
+    try:
+        target = await hlapi.UdpTransportTarget.create(
+            (address, profile.port), timeout=timeout, retries=0
+        )
+        auth = _auth_for_profile(profile)
+        values = await snmp_get(
+            engine, auth, target, list(IDENTITY_OIDS.values())
+        )
+        sys_name = text_value(
+            await _safe_get(engine, auth, target, SYSTEM_OIDS["name"])
+        )
+        entity_tables = {
+            name: await _safe_walk_raw(engine, auth, target, oid)
+            for name, oid in ENTITY_PHYSICAL_COLUMNS.items()
+        }
+        ip_if_index = await _safe_walk_raw(
+            engine, auth, target, IP_ADDR_IF_INDEX
+        )
+        phys_addresses = await _safe_walk_raw(
+            engine, auth, target, IF_PHYS_ADDRESS
+        )
+    finally:
+        engine.close_dispatcher()
+
+    entity_index = _pick_entity_index(
+        entity_tables["class"],
+        entity_tables["description"],
+        entity_tables["model_name"],
+    )
+    mac: str | None = None
+    if_index_value = None
+    for suffix, value in ip_if_index.items():
+        if suffix == address:
+            if_index_value = snmp_int(value)
+            break
+    if if_index_value is not None:
+        mac = _format_mac(phys_addresses.get(str(if_index_value)))
+    if mac is None:
+        for suffix in sorted(phys_addresses):
+            mac = _format_mac(phys_addresses[suffix])
+            if mac is not None:
+                break
+
+    def entity_value(name: str) -> str | None:
+        if entity_index is None:
+            return None
+        return text_value(entity_tables[name].get(entity_index))
+
+    object_id = values.get(IDENTITY_OIDS["object_id"])
+    return DeviceIdentity(
+        sys_name=sys_name,
+        sys_descr=text_value(values.get(IDENTITY_OIDS["description"])),
+        sys_object_id=numeric_oid(object_id),
+        mac=mac,
+        model=entity_value("model_name") or entity_value("description"),
+        serial_number=entity_value("serial_number"),
+        software_revision=entity_value("software_revision"),
+        entity_description=entity_value("description"),
+    )
+
+
 def numeric_oid(value: Any) -> str | None:
     """Render an OID numerically; prettyPrint may use MIB symbols."""
     if value is None:
@@ -207,14 +390,19 @@ def numeric_oid(value: Any) -> str | None:
 
 
 async def snmp_get(
-    engine: Any, auth: Any, target: Any, oids: Iterable[str]
+    engine: Any,
+    auth: Any,
+    target: Any,
+    oids: Iterable[str],
+    *,
+    context: Any | None = None,
 ) -> dict[str, Any]:
     requested = list(oids)
     indication, error_status, _, var_binds = await hlapi.get_cmd(
         engine,
         auth,
         target,
-        hlapi.ContextData(),
+        context or hlapi.ContextData(),
         *(hlapi.ObjectType(hlapi.ObjectIdentity(oid)) for oid in requested),
     )
     if indication or error_status:
@@ -223,12 +411,17 @@ async def snmp_get(
 
 
 async def snmp_walk(
-    engine: Any, auth: Any, target: Any, base_oid: str
+    engine: Any,
+    auth: Any,
+    target: Any,
+    base_oid: str,
+    *,
+    context: Any | None = None,
 ) -> dict[int, Any]:
     """Walk a table whose index is a single integer (for example ifIndex)."""
     values: dict[int, Any] = {}
     for suffix, value in (
-        await snmp_walk_raw(engine, auth, target, base_oid)
+        await snmp_walk_raw(engine, auth, target, base_oid, context=context)
     ).items():
         try:
             values[int(suffix.rsplit(".", 1)[-1])] = value
@@ -238,7 +431,12 @@ async def snmp_walk(
 
 
 async def snmp_walk_raw(
-    engine: Any, auth: Any, target: Any, base_oid: str
+    engine: Any,
+    auth: Any,
+    target: Any,
+    base_oid: str,
+    *,
+    context: Any | None = None,
 ) -> dict[str, Any]:
     """Walk a table and key the results by the full OID suffix.
 
@@ -250,7 +448,7 @@ async def snmp_walk_raw(
         engine,
         auth,
         target,
-        hlapi.ContextData(),
+        context or hlapi.ContextData(),
         hlapi.ObjectType(hlapi.ObjectIdentity(base_oid)),
         lexicographicMode=False,
     ):
@@ -595,16 +793,16 @@ async def poll_lldp_neighbors(
             snmp_int(tables["port_subtype"].get(suffix)),
         ) or text_value(tables["port_description"].get(suffix))
         chassis_subtype = snmp_int(tables["chassis_subtype"].get(suffix))
-        remote_address = decode_identifier(
+        chassis_id = decode_identifier(
             tables["chassis_id"].get(suffix), chassis_subtype
         )
         neighbor = NeighborData(
             protocol="lldp",
             local_interface=local_interface,
-            remote_device=remote_device or remote_address,
+            remote_device=remote_device or chassis_id,
             remote_interface=remote_interface,
             remote_platform=text_value(tables["system_description"].get(suffix)),
-            remote_address=remote_address if chassis_subtype == 4 else None,
+            remote_mac=chassis_id if chassis_subtype == 4 else None,
             capabilities=capability_names(
                 tables["capabilities"].get(suffix)
             ),

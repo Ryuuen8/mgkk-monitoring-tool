@@ -240,6 +240,8 @@ flags:
   if64: true
   lldp: true
   bridge: true
+  routing: false
+  switching: false
   per_vlan_walk: false
   snmp_timeout_seconds: 2
   snmp_retries: 1

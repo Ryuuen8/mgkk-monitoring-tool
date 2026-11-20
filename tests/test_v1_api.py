@@ -1,9 +1,16 @@
 import asyncio
 import socket
+from datetime import UTC, datetime
 from uuid import UUID
 
 import pytest
-from app.models import Device, DeviceNeighbor, NetworkInterface
+from app.models import (
+    Device,
+    DeviceNeighbor,
+    MacEntry,
+    NetworkInterface,
+    TopologyLink,
+)
 from app.services import prometheus
 from cryptography.fernet import Fernet
 from httpx import AsyncClient
@@ -708,6 +715,222 @@ async def test_v1_device_neighbors_endpoint(client: AsyncClient, session):
         "/api/v1/devices/00000000-0000-0000-0000-000000000001/neighbors"
     )
     assert missing.status_code == 404
+
+
+async def test_v1_device_connectivity_prefers_neighbors_over_macs(
+    client: AsyncClient, session
+):
+    site = await create_site(client)
+    payload = await create_device(
+        client, site["id"], name="access-sw", collector="cisco"
+    )
+    device = await session.scalar(
+        select(Device).where(Device.public_id == payload["id"])
+    )
+    assert device is not None
+    seen = datetime.now(UTC)
+    session.add_all(
+        [
+            NetworkInterface(
+                device_id=device.id,
+                if_index=1,
+                name="GigabitEthernet0/1",
+                admin_status=1,
+                oper_status=1,
+                speed_bps=1_000_000_000,
+            ),
+            NetworkInterface(
+                device_id=device.id,
+                if_index=2,
+                name="GigabitEthernet0/2",
+                admin_status=1,
+                oper_status=1,
+                speed_bps=1_000_000_000,
+            ),
+            NetworkInterface(
+                device_id=device.id,
+                if_index=3,
+                name="GigabitEthernet0/3",
+                admin_status=1,
+                oper_status=2,
+                speed_bps=1_000_000_000,
+            ),
+            DeviceNeighbor(
+                device_id=device.id,
+                protocol="lldp",
+                local_interface="GigabitEthernet0/1",
+                remote_device="core-sw",
+                remote_interface="GigabitEthernet1/0/1",
+                remote_address="192.0.2.5",
+            ),
+            MacEntry(
+                device_id=device.id,
+                vlan_id=10,
+                mac="aa:bb:cc:dd:ee:01",
+                interface="GigabitEthernet0/1",
+                last_seen_at=seen,
+            ),
+            MacEntry(
+                device_id=device.id,
+                vlan_id=10,
+                mac="aa:bb:cc:dd:ee:02",
+                interface="GigabitEthernet0/2",
+                last_seen_at=seen,
+            ),
+        ]
+    )
+    await session.commit()
+
+    response = await client.get(
+        f"/api/v1/devices/{payload['id']}/connectivity"
+    )
+    assert response.status_code == 200
+    by_name = {row["name"]: row for row in response.json()}
+
+    neighbor_row = by_name["GigabitEthernet0/1"]
+    assert neighbor_row["oper_status"] == 1
+    assert [item["kind"] for item in neighbor_row["attachments"]] == [
+        "neighbor"
+    ]
+    assert neighbor_row["attachments"][0]["remote_name"] == "core-sw"
+    assert neighbor_row["attachments"][0]["remote_interface"] == (
+        "GigabitEthernet1/0/1"
+    )
+
+    mac_row = by_name["GigabitEthernet0/2"]
+    assert [item["kind"] for item in mac_row["attachments"]] == ["mac"]
+    assert mac_row["attachments"][0]["mac"] == "aa:bb:cc:dd:ee:02"
+    assert mac_row["attachments"][0]["vlan_id"] == 10
+
+    assert by_name["GigabitEthernet0/3"]["attachments"] == []
+
+    missing = await client.get(
+        "/api/v1/devices/00000000-0000-0000-0000-000000000001/connectivity"
+    )
+    assert missing.status_code == 404
+
+
+async def test_v1_topology_maps_links_and_utilization(
+    client: AsyncClient, session, monkeypatch
+):
+    site = await create_site(client)
+    core = await create_device(
+        client, site["id"], name="core-sw", ip_address="192.0.2.11"
+    )
+    edge = await create_device(
+        client, site["id"], name="edge-sw", ip_address="192.0.2.12"
+    )
+    core_row = await session.scalar(
+        select(Device).where(Device.public_id == core["id"])
+    )
+    edge_row = await session.scalar(
+        select(Device).where(Device.public_id == edge["id"])
+    )
+    assert core_row is not None and edge_row is not None
+    seen = datetime.now(UTC)
+    session.add_all(
+        [
+            TopologyLink(
+                link_key="core|edge",
+                site_id=core_row.site_id,
+                source_device_id=core_row.id,
+                target_device_id=edge_row.id,
+                source_interface="GigabitEthernet1/0/1",
+                target_interface="GigabitEthernet1/0/24",
+                protocol="lldp",
+                status="active",
+                target_name="edge-sw",
+                last_seen_at=seen,
+            ),
+            TopologyLink(
+                link_key="edge|?pc12",
+                site_id=edge_row.site_id,
+                source_device_id=edge_row.id,
+                target_device_id=None,
+                source_interface="GigabitEthernet1/0/2",
+                target_interface=None,
+                protocol="cdp",
+                status="stale",
+                target_name="pc12",
+                target_address="192.0.2.50",
+                last_seen_at=seen,
+            ),
+        ]
+    )
+    await session.commit()
+
+    async def fake_query(expression: str) -> list[dict]:
+        if expression == "device_up":
+            return [
+                {"metric": {"device_id": core["id"]}, "value": [1000, "1"]},
+                {"metric": {"device_id": edge["id"]}, "value": [1000, "0"]},
+            ]
+        value = "0.4" if "in_utilization" in expression else "0.05"
+        metric = {
+            "device": "core-sw",
+            "interface": "GigabitEthernet1/0/1",
+            "site": "V1",
+        }
+        return [{"metric": metric, "value": [1000, value]}]
+
+    monkeypatch.setattr("app.api.routes.v1.prometheus.query", fake_query)
+    response = await client.get("/api/v1/topology")
+    assert response.status_code == 200
+    body = response.json()
+
+    assert body["metrics_available"] is True
+    assert {node["name"] for node in body["nodes"]} == {"core-sw", "edge-sw"}
+    up = {node["name"]: node["up"] for node in body["nodes"]}
+    assert up == {"core-sw": True, "edge-sw": False}
+
+    resolved, unresolved = body["links"]
+    assert resolved["source_device_id"] == core["id"]
+    assert resolved["target_device_id"] == edge["id"]
+    assert resolved["source_interface"] == "GigabitEthernet1/0/1"
+    assert resolved["utilization_percent"] == pytest.approx(40)
+    assert resolved["status"] == "active"
+    assert unresolved["target_device_id"] is None
+    assert unresolved["target_name"] == "pc12"
+    assert unresolved["target_address"] == "192.0.2.50"
+    assert unresolved["status"] == "stale"
+    assert unresolved["utilization_percent"] is None
+
+
+async def test_v1_topology_survives_prometheus_failure(
+    client: AsyncClient, session, monkeypatch
+):
+    site = await create_site(client)
+    payload = await create_device(client, site["id"], name="solo-sw")
+    row = await session.scalar(
+        select(Device).where(Device.public_id == payload["id"])
+    )
+    assert row is not None
+    session.add(
+        TopologyLink(
+            link_key="solo|?pc12",
+            site_id=row.site_id,
+            source_device_id=row.id,
+            target_device_id=None,
+            source_interface="GigabitEthernet1/0/2",
+            protocol="lldp",
+            status="active",
+            target_name="pc12",
+            last_seen_at=datetime.now(UTC),
+        )
+    )
+    await session.commit()
+
+    async def failing_query(expression: str) -> list[dict]:
+        raise prometheus.PrometheusError("down")
+
+    monkeypatch.setattr("app.api.routes.v1.prometheus.query", failing_query)
+    response = await client.get("/api/v1/topology")
+    assert response.status_code == 200
+    body = response.json()
+
+    assert body["metrics_available"] is False
+    assert body["nodes"][0]["up"] is None
+    assert body["links"][0]["utilization_percent"] is None
 
 
 async def _wait_for_identity(agent: object) -> None:

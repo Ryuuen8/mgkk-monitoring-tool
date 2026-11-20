@@ -291,6 +291,68 @@ match:
     assert boundary.matched is False
 
 
+def test_loader_inherits_identity_and_matches_entity_model(
+    tmp_path: Path,
+) -> None:
+    write_profile(tmp_path, "generic-snmp.yaml", BASELINE)
+    write_profile(
+        tmp_path,
+        "lab-switch.yaml",
+        """
+schema_version: 1
+name: lab-switch
+inherits: generic-snmp
+vendor: LabVendor
+device_type: switch
+os_family: other
+flags:
+  switching: true
+match:
+  sysObjectID_prefix: 1.3.6.1.4.1.4242
+  entityModel_regex: "LabSwitch 9"
+""",
+    )
+    write_profile(
+        tmp_path,
+        "lab-switch-specific.yaml",
+        """
+schema_version: 1
+name: lab-switch-specific
+inherits: lab-switch
+device_type: other
+match:
+  sysObjectID_prefix: 1.3.6.1.4.1.4242.9
+""",
+    )
+    registry = load_profile_files(tmp_path)
+
+    inherited = registry.get("lab-switch")
+    assert inherited is not None
+    assert inherited.vendor == "LabVendor"
+    assert inherited.device_type == "switch"
+    assert inherited.switching is True
+    assert inherited.routing is False
+
+    matched = match_profile(
+        registry,
+        "1.3.6.1.4.1.4242.9.1",
+        "unknown",
+        entity_model="LabSwitch 9000 chassis",
+    )
+    assert matched.profile == "lab-switch-specific"
+    assert matched.vendor == "LabVendor"
+    assert matched.device_type == "other"
+    assert matched.os_family == "other"
+
+    no_entity = match_profile(
+        registry,
+        "1.3.6.1.4.1.4242.9.1",
+        "unknown",
+    )
+    assert no_entity.profile == BASELINE_PROFILE
+    assert no_entity.matched is False
+
+
 async def test_api_lifespan_fails_on_broken_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

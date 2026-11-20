@@ -31,6 +31,22 @@ _OID_RE = re.compile(r"^\.?\d+(?:\.\d+)*\.?$")
 FlagValue = bool | int | float | str
 MetricKind = Literal["counter", "gauge"]
 MetricScope = Literal["system", "interface", "health", "aux"]
+ProfileDeviceType = Literal[
+    "router",
+    "switch",
+    "firewall",
+    "server",
+    "access_point",
+    "other",
+]
+ProfileOsFamily = Literal[
+    "routeros",
+    "ios",
+    "iosxe",
+    "nxos",
+    "linux",
+    "other",
+]
 MetricAggregate = Literal[
     "first",
     "sum",
@@ -66,13 +82,16 @@ class ProfileMatch(BaseModel):
         default=None, alias="sysObjectID_prefix"
     )
     sys_descr_regex: str | None = Field(default=None, alias="sysDescr_regex")
+    entity_model_regex: str | None = Field(
+        default=None, alias="entityModel_regex"
+    )
 
     @field_validator("sys_object_id_prefix")
     @classmethod
     def _normalize_prefix(cls, value: str | None) -> str | None:
         return normalize_oid(value) if value is not None else None
 
-    @field_validator("sys_descr_regex")
+    @field_validator("sys_descr_regex", "entity_model_regex")
     @classmethod
     def _compile_regex(cls, value: str | None) -> str | None:
         if value is None:
@@ -88,6 +107,7 @@ class ProfileMatch(BaseModel):
         return (
             self.sys_object_id_prefix is not None
             or self.sys_descr_regex is not None
+            or self.entity_model_regex is not None
         )
 
 
@@ -215,6 +235,9 @@ class DeviceProfile(BaseModel):
     inherits: str | None = None
     match: ProfileMatch = Field(default_factory=ProfileMatch)
     collector: str = "snmp"
+    vendor: str | None = Field(default=None, max_length=64)
+    device_type: ProfileDeviceType | None = None
+    os_family: ProfileOsFamily | None = None
     metrics: dict[str, ProfileMetric] = Field(default_factory=dict)
     thresholds: ProfileThresholds = Field(default_factory=ProfileThresholds)
     flags: dict[str, FlagValue] = Field(default_factory=dict)
@@ -228,6 +251,16 @@ class DeviceProfile(BaseModel):
                 "must be lowercase and contain only letters, digits, '.', '_' or '-'"
             )
         return value
+
+    @field_validator("vendor")
+    @classmethod
+    def _vendor_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("must not be empty")
+        return normalized
 
     @field_validator("collector")
     @classmethod
@@ -285,6 +318,9 @@ class ResolvedProfile:
     inherits: str | None
     match: ProfileMatch
     collector: str
+    vendor: str | None
+    device_type: ProfileDeviceType | None
+    os_family: ProfileOsFamily | None
     metrics: Mapping[str, ProfileMetric]
     thresholds: Mapping[str, float]
     flags: Mapping[str, FlagValue]
@@ -293,6 +329,14 @@ class ResolvedProfile:
     @property
     def is_baseline(self) -> bool:
         return self.name == BASELINE_PROFILE
+
+    @property
+    def routing(self) -> bool:
+        return bool(self.flags.get("routing", False))
+
+    @property
+    def switching(self) -> bool:
+        return bool(self.flags.get("switching", False))
 
     @property
     def per_vlan_walk(self) -> bool:

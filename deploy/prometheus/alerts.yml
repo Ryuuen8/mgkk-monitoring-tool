@@ -243,3 +243,73 @@ groups:
         annotations:
           summary: "{{ $labels.device }} changed stack master"
           description: "The stack master member changed during the last 10 minutes."
+
+  - name: mgkk-routing
+    rules:
+      - alert: OspfNeighborDown
+        expr: |
+          max by (device, site) (
+            (routing_ospf_neighbors_up < routing_ospf_neighbors_total)
+            and on (device, site)
+            (routing_ospf_neighbors_total > 0)
+          )
+          * on (device) group_left (device_id, parent_device, parent_device_id) device_parent_info
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.device }} has an OSPF neighbor down"
+          description: "At least one OSPF neighbor has not reached the full state for 5 minutes."
+
+      - alert: BgpPeerDown
+        expr: |
+          max by (device, site) (
+            (routing_bgp_peers_up < routing_bgp_peers_total)
+            and on (device, site)
+            (routing_bgp_peers_total > 0)
+          )
+          * on (device) group_left (device_id, parent_device, parent_device_id) device_parent_info
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.device }} has a BGP peer down"
+          description: "At least one BGP peer has not reached the established state for 5 minutes."
+
+      - alert: DefaultRouteChanged
+        expr: |
+          max by (device, site) (
+            increase(default_route_changes_total[5m]) > 0
+          )
+          * on (device) group_left (device_id, parent_device, parent_device_id) device_parent_info
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.device }} changed its default route"
+          description: "The default gateway recorded for this routing device differs from the previous snapshot."
+
+  - name: mgkk-layer2
+    rules:
+      - alert: StpRootBridgeChange
+        expr: |
+          max by (device, site) (
+            changes(device_stp_root_vlans[10m]) > 0
+          )
+          * on (device) group_left (device_id, parent_device, parent_device_id) device_parent_info
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.device }} changed its spanning-tree root role"
+          description: "The number of VLANs where this switch is the root bridge changed during the last 10 minutes."
+
+      - alert: StpTopologyChange
+        expr: |
+          max by (device, site) (
+            changes(device_stp_topology_changes[10m]) > 0
+          )
+          * on (device) group_left (device_id, parent_device, parent_device_id) device_parent_info
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.device }} reported a spanning-tree topology change"
+          description: "The spanning-tree topology-change counter changed during the last 10 minutes."

@@ -61,6 +61,16 @@ _HELP = {
     "device_threshold_temperature_celsius": "Profile temperature alert threshold (C)",
     "device_threshold_utilization_ratio": "Profile interface utilization threshold (0-1)",
     "device_threshold_traffic_drop_ratio": "Profile traffic-drop threshold (0-1)",
+    "routing_ospf_neighbors_total": "OSPF neighbors reported by the device",
+    "routing_ospf_neighbors_up": "OSPF neighbors in the full state",
+    "routing_bgp_peers_total": "BGP peers reported by the device",
+    "routing_bgp_peers_up": "BGP peers in the established state",
+    "default_route_changes_total": "Observed default-gateway changes per device",
+    "device_vlan_count": "VLANs reported by the device",
+    "device_mac_entries": "Learned MAC addresses reported by the device",
+    "device_stp_root_vlans": "VLAN instances where this device is the root bridge",
+    "device_stp_topology_changes": "Sum of spanning-tree topology changes by VLAN",
+    "stp_root_changes_total": "Observed spanning-tree root-bridge changes per device",
 }
 
 _InterfaceKey = tuple[str, str, str]
@@ -75,6 +85,7 @@ class TelemetryStore:
         self._counters: dict[str, dict[_InterfaceKey, float]] = {}
         self._interface_gauges: dict[str, dict[_InterfaceKey, float]] = {}
         self._device_gauges: dict[str, dict[_DeviceKey, float]] = {}
+        self._device_counters: dict[str, dict[_DeviceKey, float]] = {}
 
     def set_interface_counter(
         self, name: str, device: str, interface: str, site: str, value: float
@@ -100,6 +111,19 @@ class TelemetryStore:
             if series is not None:
                 series.pop((device, site), None)
 
+    def inc_device_counter(self, name: str, device: str, site: str) -> None:
+        with self._lock:
+            series = self._device_counters.setdefault(name, {})
+            key = (device, site)
+            series[key] = series.get(key, 0.0) + 1.0
+
+    def device_counters(self) -> dict[str, dict[_DeviceKey, float]]:
+        with self._lock:
+            return {
+                name: dict(series)
+                for name, series in self._device_counters.items()
+            }
+
     def _interface_series(self) -> list[dict[_InterfaceKey, float]]:
         return [*self._counters.values(), *self._interface_gauges.values()]
 
@@ -124,6 +148,8 @@ class TelemetryStore:
     def remove_device(self, device: str, site: str) -> None:
         with self._lock:
             for device_series in self._device_gauges.values():
+                device_series.pop((device, site), None)
+            for device_series in self._device_counters.values():
                 device_series.pop((device, site), None)
             for series in self._interface_series():
                 for key in [
@@ -181,6 +207,13 @@ class TelemetryCollector:
             for (device, site), value in device_series.items():
                 device_family.add_metric([device, site], value)
             metrics.append(device_family)
+        for name, device_counter_series in self._store.device_counters().items():
+            device_counter = CounterMetricFamily(
+                name, _HELP.get(name, name), labels=list(_DEVICE_LABELS)
+            )
+            for (device, site), value in device_counter_series.items():
+                device_counter.add_metric([device, site], value)
+            metrics.append(device_counter)
         return metrics
 
 

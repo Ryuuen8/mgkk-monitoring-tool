@@ -91,6 +91,7 @@ describe("App role-aware navigation", () => {
     expect(screen.queryByRole("button", { name: "Profiles" })).toBeNull();
     expect(screen.getByText("viewer-user")).toBeTruthy();
     expect(screen.getByText("viewer")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Topology" })).toBeTruthy();
     expect(screen.getByTestId("inventory").dataset.canManage).toBe("false");
     expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
   });

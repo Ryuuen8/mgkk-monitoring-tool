@@ -1,6 +1,7 @@
 import asyncio
 import json
 import math
+from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 from uuid import UUID
@@ -21,9 +22,11 @@ from app.models import (
     DeviceCheckType,
     DeviceGroup,
     DeviceNeighbor,
+    MacEntry,
     NetworkInterface,
     OsFamily,
     Site,
+    TopologyLink,
 )
 from app.profiles import BASELINE_PROFILE, get_registry
 from app.profiles.detection import detect_device_profile
@@ -54,8 +57,13 @@ from app.schemas.v1 import (
     DeviceV1Status,
     DeviceV1Update,
     ErrorResponse,
+    InterfaceAttachmentV1Read,
+    InterfaceConnectivityV1Read,
     NeighborV1Read,
     SiteV1Read,
+    TopologyLinkV1Read,
+    TopologyNodeV1Read,
+    TopologyV1Read,
 )
 from app.security import (
     Principal,
@@ -1064,6 +1072,220 @@ async def list_device_neighbors(
         )
     )
     return [NeighborV1Read.model_validate(row) for row in rows]
+
+
+_CONNECTIVITY_MAC_LIMIT = 500
+_CONNECTIVITY_MACS_PER_INTERFACE = 8
+
+
+def _connectivity_key(name: str) -> str:
+    return name.strip().lower()
+
+
+@router.get(
+    "/devices/{device_id}/connectivity",
+    response_model=list[InterfaceConnectivityV1Read],
+    dependencies=[Depends(require_viewer)],
+)
+async def get_device_connectivity(
+    device_id: UUID,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> list[InterfaceConnectivityV1Read]:
+    """Every interface with its status and what is attached to it.
+
+    Neighbours discovered over CDP/LLDP take precedence; interfaces without a
+    known neighbour show the most recently learned MAC addresses instead.
+    """
+    device = await _get_device(session, device_id)
+    if device is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "device not found")
+
+    interfaces = list(
+        await session.scalars(
+            select(NetworkInterface)
+            .where(NetworkInterface.device_id == device.id)
+            .order_by(NetworkInterface.if_index)
+        )
+    )
+    neighbors = list(
+        await session.scalars(
+            select(DeviceNeighbor).where(DeviceNeighbor.device_id == device.id)
+        )
+    )
+    macs = list(
+        await session.scalars(
+            select(MacEntry)
+            .where(
+                MacEntry.device_id == device.id,
+                MacEntry.interface.is_not(None),
+            )
+            .order_by(MacEntry.last_seen_at.desc())
+            .limit(_CONNECTIVITY_MAC_LIMIT)
+        )
+    )
+
+    attachments: dict[str, list[InterfaceAttachmentV1Read]] = defaultdict(list)
+    for neighbor in neighbors:
+        attachments[_connectivity_key(neighbor.local_interface)].append(
+            InterfaceAttachmentV1Read(
+                kind="neighbor",
+                protocol=neighbor.protocol,
+                remote_name=neighbor.remote_device,
+                remote_interface=neighbor.remote_interface,
+                remote_platform=neighbor.remote_platform,
+                remote_address=neighbor.remote_address,
+                last_seen_at=neighbor.last_seen_at,
+            )
+        )
+    for mac in macs:
+        key = _connectivity_key(mac.interface or "")
+        bucket = attachments[key]
+        if bucket and bucket[0].kind == "neighbor":
+            continue
+        if len(bucket) >= _CONNECTIVITY_MACS_PER_INTERFACE:
+            continue
+        bucket.append(
+            InterfaceAttachmentV1Read(
+                kind="mac",
+                mac=mac.mac,
+                vlan_id=mac.vlan_id,
+                last_seen_at=mac.last_seen_at,
+            )
+        )
+
+    return [
+        InterfaceConnectivityV1Read(
+            interface_id=item.id,
+            name=item.name,
+            description=item.description,
+            admin_status=item.admin_status,
+            oper_status=item.oper_status,
+            speed_bps=item.speed_bps,
+            speed_override_bps=item.speed_override_bps,
+            attachments=attachments.get(_connectivity_key(item.name), []),
+        )
+        for item in interfaces
+    ]
+
+
+async def _interface_utilization() -> dict[tuple[str, str], float]:
+    """Latest in/out utilization per interface, in percent."""
+    in_util, out_util = await asyncio.gather(
+        prometheus.query("interface_in_utilization_ratio"),
+        prometheus.query("interface_out_utilization_ratio"),
+    )
+    values: dict[tuple[str, str], float] = {}
+    for result in [*in_util, *out_util]:
+        metric = result.get("metric")
+        sample = result.get("value")
+        if (
+            not isinstance(metric, dict)
+            or not isinstance(sample, list)
+            or len(sample) < 2
+        ):
+            continue
+        device = metric.get("device")
+        interface = metric.get("interface")
+        if not isinstance(device, str) or not isinstance(interface, str):
+            continue
+        try:
+            percent = float(sample[1]) * 100
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(percent):
+            key = (device, interface)
+            values[key] = max(values.get(key, 0.0), percent)
+    return values
+
+
+@router.get(
+    "/topology",
+    response_model=TopologyV1Read,
+    dependencies=[Depends(require_viewer)],
+)
+async def get_topology(
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> TopologyV1Read:
+    """Map nodes and links from PostgreSQL, with live status and utilization.
+
+    Prometheus being down must not hide the stored map, so metrics degrade to
+    null and `metrics_available` reports it.
+    """
+    devices = list(
+        await session.scalars(
+            select(Device)
+            .where(Device.is_active.is_(True))
+            .order_by(Device.name)
+        )
+    )
+    links = list(
+        await session.scalars(select(TopologyLink).order_by(TopologyLink.id))
+    )
+    site_codes = {
+        site.id: site.code for site in await session.scalars(select(Site))
+    }
+
+    device_up: dict[str, float] = {}
+    utilization: dict[tuple[str, str], float] = {}
+    metrics_available = True
+    try:
+        device_up = _vector_values(await prometheus.query("device_up"))
+        utilization = await _interface_utilization()
+    except prometheus.PrometheusError:
+        metrics_available = False
+
+    nodes = {
+        device.id: TopologyNodeV1Read(
+            device_id=device.public_id,
+            name=device.name,
+            site=site_codes.get(device.site_id, ""),
+            device_type=device.device_type,
+            up=(
+                None
+                if str(device.public_id) not in device_up
+                else device_up[str(device.public_id)] >= 1
+            ),
+            last_seen_at=device.last_seen_at,
+        )
+        for device in devices
+    }
+
+    mapped: list[TopologyLinkV1Read] = []
+    for row in links:
+        source = nodes.get(row.source_device_id)
+        if source is None:
+            continue
+        target = nodes.get(row.target_device_id) if row.target_device_id else None
+        samples = [
+            utilization.get((source.name, row.source_interface))
+            if row.source_interface
+            else None
+        ]
+        if target is not None and row.target_interface:
+            samples.append(utilization.get((target.name, row.target_interface)))
+        known = [value for value in samples if value is not None]
+        mapped.append(
+            TopologyLinkV1Read(
+                id=row.id,
+                source_device_id=source.device_id,
+                source_interface=row.source_interface,
+                target_device_id=target.device_id if target else None,
+                target_interface=row.target_interface,
+                target_name=row.target_name or (target.name if target else None),
+                target_address=row.target_address,
+                target_platform=row.target_platform,
+                protocol=row.protocol,
+                status=row.status,
+                utilization_percent=max(known) if known else None,
+                last_seen_at=row.last_seen_at,
+            )
+        )
+    return TopologyV1Read(
+        nodes=list(nodes.values()),
+        links=mapped,
+        metrics_available=metrics_available,
+        generated_at=datetime.now(UTC),
+    )
 
 
 @router.get(

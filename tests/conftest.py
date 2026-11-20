@@ -111,23 +111,37 @@ def snmpsim_agent(
     Call the returned factory with a walk filename (relative to
     ``tests/fixtures/walks``) or an absolute path. Each agent gets its own
     data directory and the file is renamed to the community string, which is
-    how snmpsim selects the simulated device.
+    how snmpsim selects the simulated device.  ``extra`` adds more
+    community-to-walk pairs to the same agent, which is how Cisco
+    ``community@vlan`` walks are replayed.
     """
 
     processes: list[subprocess.Popen[bytes]] = []
 
-    def start(walk: str | Path, *, community: str = "public") -> SnmpsimAgent:
+    def resolve(walk: str | Path) -> Path:
         source = Path(walk)
         if not source.is_absolute():
             source = WALKS_DIR / source
         if not source.is_file():
             raise FileNotFoundError(f"walk fixture not found: {source}")
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+", community):
-            raise ValueError("community must be filename-safe")
+        return source
+
+    def start(
+        walk: str | Path,
+        *,
+        community: str = "public",
+        extra: dict[str, str | Path] | None = None,
+    ) -> SnmpsimAgent:
+        walks = {community: resolve(walk)}
+        for name, path in (extra or {}).items():
+            walks[name] = resolve(path)
 
         data_dir = tmp_path / f"agent-{len(processes)}"
         data_dir.mkdir()
-        shutil.copyfile(source, data_dir / f"{community}.snmprec")
+        for name, source in walks.items():
+            if not re.fullmatch(r"[A-Za-z0-9_.@-]+", name):
+                raise ValueError("community must be filename-safe")
+            shutil.copyfile(source, data_dir / f"{name}.snmprec")
 
         executable = shutil.which("snmpsim-command-responder")
         if executable is None:  # pragma: no cover - dev dependency

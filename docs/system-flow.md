@@ -88,6 +88,10 @@ Compose network.
 6. **Persist topology and dynamic data.** Discovered CDP, LLDP, and RouterOS
    neighbors are upserted into `device_neighbors`; stack members, DHCP leases,
    ARP entries, and wireless summaries are stored in `device_snapshots`.
+   The topology service merges two-sided reports into undirected links and adds
+   switch-to-host links from `mac_entries` when a learned unicast MAC belongs to
+   a known device in the same site; ports with a reported neighbour are skipped
+   so hosts behind that neighbour are not attached to the switch directly.
    Prometheus receives aggregate counters only, never neighbor identities.
 7. **Publish results.** Device checks expose `device_up`, `ping_latency_seconds`,
    and `ping_packet_loss_ratio`. Interface octet/error/discard metrics are

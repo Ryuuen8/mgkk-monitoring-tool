@@ -66,7 +66,16 @@ def _merge_match(parent: ProfileMatch, child: ProfileMatch) -> ProfileMatch:
             if child.sys_descr_regex is not None
             else parent.sys_descr_regex
         ),
+        entity_model_regex=(
+            child.entity_model_regex
+            if child.entity_model_regex is not None
+            else parent.entity_model_regex
+        ),
     )
+
+
+def _inherit[T](child: T | None, parent: T | None) -> T | None:
+    return child if child is not None else parent
 
 
 def _resolve(
@@ -96,6 +105,9 @@ def _resolve(
 
     if parent is None:
         match = profile.match
+        vendor = profile.vendor
+        device_type = profile.device_type
+        os_family = profile.os_family
         metrics = dict(profile.metrics)
         flags = dict(profile.flags)
         ssh = profile.ssh
@@ -110,6 +122,9 @@ def _resolve(
         }
     else:
         match = _merge_match(parent.match, profile.match)
+        vendor = _inherit(profile.vendor, parent.vendor)
+        device_type = _inherit(profile.device_type, parent.device_type)
+        os_family = _inherit(profile.os_family, parent.os_family)
         metrics = {**parent.metrics, **profile.metrics}
         flags = {**parent.flags, **profile.flags}
         ssh = (
@@ -146,6 +161,9 @@ def _resolve(
         inherits=profile.inherits,
         match=match,
         collector=profile.collector,
+        vendor=vendor,
+        device_type=device_type,
+        os_family=os_family,
         metrics=metrics,
         thresholds=thresholds,
         flags=flags,

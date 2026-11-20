@@ -672,8 +672,68 @@ footer b {
 
 .row-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
+}
+
+.discovery-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin: 12px 0;
+}
+
+.discovery-filters .field {
+  min-width: 200px;
+}
+
+.field.field-checkbox {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.state-chip {
+  display: inline-block;
+  padding: 2px 8px;
+  border: 1px solid #3b4650;
+  border-radius: 999px;
+  font-family: "DM Mono", monospace;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #b9c4cc;
+}
+
+.state-pending,
+.state-queued {
+  border-color: #c9a227;
+  color: #e4c65a;
+}
+
+.state-running {
+  border-color: #4f9ed8;
+  color: #7cc0f0;
+}
+
+.state-needs_profile,
+.state-failed {
+  border-color: #c1552f;
+  color: #f08b6c;
+}
+
+.state-approved,
+.state-completed {
+  border-color: #3f8f5c;
+  color: #79cf97;
+}
+
+.state-ignored,
+.state-cancelled,
+.state-duplicate {
+  border-color: #5b6570;
+  color: #9aa5ae;
 }
 
 .tag {
@@ -1460,6 +1520,79 @@ footer b {
   overflow-wrap: anywhere;
   font-family: "DM Mono", monospace;
   font-size: 11px;
+}
+
+.topology-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  margin: 18px 0 12px;
+  color: #9aa6b1;
+  font-family: "DM Mono", monospace;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.legend-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid #5a6772;
+  background: #1a222b;
+}
+
+.legend-up {
+  border-color: #68d2ad;
+  background: #1b3a35;
+}
+
+.legend-down {
+  border-color: #e2726e;
+  background: #3a2426;
+}
+
+.legend-ghost {
+  border-style: dashed;
+  border-radius: 3px;
+}
+
+.legend-line {
+  width: 22px;
+  height: 3px;
+  background: #3d4a55;
+}
+
+.legend-low {
+  background: #68d2ad;
+}
+
+.legend-mid {
+  background: #e0b45c;
+}
+
+.legend-high {
+  background: #e2726e;
+}
+
+.topology-canvas {
+  height: 560px;
+  border: 1px solid #303c47;
+  border-radius: 12px;
+  background:
+    radial-gradient(ellipse at 70% 20%, rgb(34 74 81 / 12%), transparent 30rem),
+    #121923;
+}
+
+.topology-hint {
+  margin-top: 12px;
+  font-size: 12px;
 }
 
 @media (max-width: 720px) {

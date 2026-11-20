@@ -42,6 +42,8 @@ class DeviceNeighbor(Base):
     remote_interface: Mapped[str | None] = mapped_column(String(255))
     remote_platform: Mapped[str | None] = mapped_column(String(255))
     remote_address: Mapped[str | None] = mapped_column(String(64))
+    # Chassis MAC when the neighbour advertises one (LLDP subtype 4).
+    remote_mac: Mapped[str | None] = mapped_column(String(64))
     capabilities: Mapped[str | None] = mapped_column(String(255))
     first_seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

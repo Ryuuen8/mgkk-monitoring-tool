@@ -213,24 +213,24 @@ Phase 4 delivers v1.0: safe for a team to run on a real network.
 
 Phase 5 finds devices for you and shows how they connect. It also reads routing and Layer 2 data (routes, routing neighbors, VLANs, MAC tables, spanning tree) from routers and switches.
 
-- [ ] Subnet scan that finds devices with a ping sweep plus an SNMP check
-- [ ] Device type and vendor identified from SNMP sysObjectID and sysDescr
-- [ ] Links read from LLDP neighbor tables, plus CDP for Cisco gear
-- [ ] Links stored in PostgreSQL and refreshed on a schedule
-- [ ] Topology map in Cytoscape.js, colored by device status and link utilization
-- [ ] Routing table per router (SNMP IP-FORWARD-MIB), kept as scheduled snapshots in PostgreSQL rather than per-route metrics
-- [ ] Routing neighbors and their state for OSPF and BGP (SNMP), exposed as neighbor counts and up or down state per device, with neighbor detail kept in PostgreSQL
-- [ ] Default route change detection: store the current default gateway, record a change event, and alert when it differs (adds the alert rule to Phase 3's Alertmanager setup)
-- [ ] Interface connectivity map: each interface's operational status together with what is connected to it (LLDP or CDP neighbor, or learned MAC)
-- [ ] VLAN list and VLAN membership per port (SNMP Q-BRIDGE-MIB)
-- [ ] MAC address table: learned MACs per switch port, refreshed on a schedule and stored in PostgreSQL, never used as metric labels
-- [ ] Spanning tree: port roles and states, root bridge, and topology change counters (SNMP BRIDGE-MIB), with an alert on root bridge change or topology change
-- [ ] Layer 2 topology: switch-to-switch and switch-to-host links built from LLDP, CDP, and the MAC table, drawn on the same Cytoscape map
-- [ ] **(Cisco)** Neighbors from CISCO-CDP-MIB and LLDP-MIB; platform and version identified from sysObjectID (1.3.6.1.4.1.9) and ENTITY-MIB
-- [ ] **(Cisco)** VLAN list and trunks from CISCO-VTP-MIB, and port membership from CISCO-VLAN-MEMBERSHIP-MIB
-- [ ] **(Cisco)** Per-VLAN MAC tables and spanning tree: walk BRIDGE-MIB once per VLAN using community@vlan (v2c) or a vlan-N context (v3), rate-limited, since Cisco keeps these per VLAN
-- [ ] **(Cisco)** Routing table and OSPF and BGP neighbors from SNMP, with optional show-command parsing over SSH where SNMP data is incomplete
-- [ ] Discovery uses the profile engine: identify vendor and platform from sysObjectID, assign the matching profile, and send unrecognized devices to a needs-profile queue
+- [x] Subnet scan that finds devices with a ping sweep plus an SNMP check
+- [x] Device type and vendor identified from SNMP sysObjectID and sysDescr
+- [x] Links read from LLDP neighbor tables, plus CDP for Cisco gear
+- [x] Links stored in PostgreSQL and refreshed on a schedule
+- [x] Topology map in Cytoscape.js, colored by device status and link utilization
+- [x] Routing table per router (SNMP IP-FORWARD-MIB), kept as scheduled snapshots in PostgreSQL rather than per-route metrics
+- [x] Routing neighbors and their state for OSPF and BGP (SNMP), exposed as neighbor counts and up or down state per device, with neighbor detail kept in PostgreSQL
+- [x] Default route change detection: store the current default gateway, record a change event, and alert when it differs (adds the alert rule to Phase 3's Alertmanager setup)
+- [x] Interface connectivity map: each interface's operational status together with what is connected to it (LLDP or CDP neighbor, or learned MAC)
+- [x] VLAN list and VLAN membership per port (SNMP Q-BRIDGE-MIB)
+- [x] MAC address table: learned MACs per switch port, refreshed on a schedule and stored in PostgreSQL, never used as metric labels
+- [x] Spanning tree: port roles and states, root bridge, and topology change counters (SNMP BRIDGE-MIB), with an alert on root bridge change or topology change
+- [x] Layer 2 topology: switch-to-switch and switch-to-host links built from LLDP, CDP, and the MAC table, drawn on the same Cytoscape map
+- [x] **(Cisco)** Neighbors from CISCO-CDP-MIB and LLDP-MIB; platform and version identified from sysObjectID (1.3.6.1.4.1.9) and ENTITY-MIB
+- [x] **(Cisco)** VLAN list and trunks from CISCO-VTP-MIB, and port membership from CISCO-VLAN-MEMBERSHIP-MIB
+- [x] **(Cisco)** Per-VLAN MAC tables and spanning tree: walk BRIDGE-MIB once per VLAN using community@vlan (v2c) or a vlan-N context (v3), rate-limited, since Cisco keeps these per VLAN
+- [x] **(Cisco)** Routing table and OSPF and BGP neighbors from SNMP, with optional show-command parsing over SSH where SNMP data is incomplete
+- [x] Discovery uses the profile engine: identify vendor and platform from sysObjectID, assign the matching profile, and send unrecognized devices to a needs-profile queue
 
 **Done when:** you point it at a lab subnet and get a correct map of its devices and links.
 

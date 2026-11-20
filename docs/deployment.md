@@ -29,6 +29,10 @@ NOC workstation / VPN
 - The worker and syslog receiver join `edge` only when they need outbound
   access; they never publish ports. The lab override publishes syslog on
   loopback for local testing.
+- The bridges use pinned subnets (`EDGE_SUBNET`, `INTERNAL_SUBNET`,
+  `EGRESS_SUBNET`). Change them if they overlap the management or device
+  networks; an overlap makes the poller treat device addresses as locally
+  connected, and every check fails with 100% loss.
 
 ### Firewall rules
 

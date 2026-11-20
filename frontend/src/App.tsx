@@ -5,15 +5,19 @@ import AuditLog from "./components/AuditLog";
 import CredentialProfiles from "./components/CredentialProfiles";
 import DeviceFormV1 from "./components/DeviceFormV1";
 import DeviceInventoryV1 from "./components/DeviceInventoryV1";
+import DiscoveryQueue from "./components/DiscoveryQueue";
 import ProfileCoverage from "./components/ProfileCoverage";
 import ProfilesAdmin from "./components/ProfilesAdmin";
 import UiGuide from "./components/UiGuide";
 
 const DeviceDetailV1 = lazy(() => import("./components/DeviceDetailV1"));
+const TopologyMap = lazy(() => import("./components/TopologyMap"));
 
 type Tab =
   | "overview"
   | "devices"
+  | "topology"
+  | "discovery"
   | "alerts"
   | "credentials"
   | "audit"
@@ -144,6 +148,18 @@ function App() {
           onClick={showDevices}
         >
           Devices
+        </button>
+        <button
+          className={`tab ${activeTab === "topology" ? "tab-active" : ""}`}
+          onClick={() => setActiveTab("topology")}
+        >
+          Topology
+        </button>
+        <button
+          className={`tab ${activeTab === "discovery" ? "tab-active" : ""}`}
+          onClick={() => setActiveTab("discovery")}
+        >
+          Discovery
         </button>
         <button
           className={`tab ${activeTab === "alerts" ? "tab-active" : ""}`}
@@ -280,6 +296,28 @@ function App() {
             </Suspense>
           )}
         </>
+      )}
+      {activeTab === "topology" && (
+        <Suspense
+          fallback={<section className="page-section muted">Loading map…</section>}
+        >
+          <TopologyMap
+            onOpenDevice={(id) => {
+              setActiveTab("devices");
+              setRoute({ view: "detail", id });
+            }}
+          />
+        </Suspense>
+      )}
+      {activeTab === "discovery" && (
+        <DiscoveryQueue
+          canOperate={canOperate}
+          canManage={isAdmin}
+          onOpenDevice={(id) => {
+            setActiveTab("devices");
+            setRoute({ view: "detail", id });
+          }}
+        />
       )}
       {activeTab === "alerts" && (
         <AlertsCenter

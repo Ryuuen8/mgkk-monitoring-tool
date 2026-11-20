@@ -140,7 +140,8 @@ def _routeros_neighbors(rows: list[dict[str, Any]]) -> list[NeighborData]:
             ),
             remote_interface=None,
             remote_platform=str(platform)[:255] if platform else None,
-            remote_address=str(address or mac) if (address or mac) else None,
+            remote_address=str(address) if address else None,
+            remote_mac=str(mac) if mac else None,
             capabilities=(
                 str(item["system-caps"]) if item.get("system-caps") else None
             ),

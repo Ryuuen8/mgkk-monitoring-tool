@@ -1,0 +1,6 @@
+# IF-MIB ifName for the per-VLAN Cisco BRIDGE-MIB replay.
+# Values are schema examples, not a lab capture; replay with snmpsim.
+1.3.6.1.2.1.31.1.1.1.1.1|4|GigabitEthernet1/0/1
+1.3.6.1.2.1.31.1.1.1.1.2|4|GigabitEthernet1/0/2
+1.3.6.1.2.1.31.1.1.1.1.3|4|GigabitEthernet1/0/3
+1.3.6.1.2.1.31.1.1.1.1.4|4|GigabitEthernet1/0/4

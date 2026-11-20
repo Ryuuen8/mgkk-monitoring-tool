@@ -22,6 +22,8 @@ import {
   type DeviceBandwidth,
   type DeviceMetricSeries,
   type DeviceV1Status,
+  type InterfaceAttachment,
+  type InterfaceConnectivity,
   type InterfaceMetrics,
   type NetworkInterface,
 } from "../api/client";
@@ -64,6 +66,16 @@ function formatMemory(used: number | null, total: number | null): string {
 
 function interfaceLabel(item: NetworkInterface): string {
   return item.description ? `${item.name} · ${item.description}` : item.name;
+}
+
+function attachmentLabel(item: InterfaceAttachment): string {
+  if (item.kind === "neighbor") {
+    const name = item.remote_name ?? "neighbour";
+    return item.remote_interface
+      ? `${name} · ${item.remote_interface}`
+      : name;
+  }
+  return item.mac ?? "unknown MAC";
 }
 
 function DeviceDetailV1({
@@ -177,6 +189,22 @@ function DeviceDetailV1({
   });
 
   const interfaces = interfacesQuery.data ?? [];
+  const connectivityQuery = useQuery<InterfaceConnectivity[]>({
+    queryKey: ["v1-device-connectivity", deviceId],
+    enabled: interfaces.length > 0,
+    queryFn: async () => {
+      const response = await api.GET(
+        "/api/v1/devices/{device_id}/connectivity",
+        { params: { path: { device_id: deviceId } } },
+      );
+      if (response.error) throw new Error(errorMessage(response.error));
+      return response.data;
+    },
+    refetchInterval: 60_000,
+  });
+  const connectivityById = new Map(
+    (connectivityQuery.data ?? []).map((item) => [item.interface_id, item]),
+  );
   const range = RANGE_OPTIONS.find((option) => option.hours === rangeHours)!;
   const summaryQuery = useQuery({
     queryKey: ["v1-interface-summary", deviceId],
@@ -334,6 +362,13 @@ function DeviceDetailV1({
     const bandwidth = bandwidthQuery.data;
     if (!element || !bandwidth) return;
     const chart = echarts.init(element);
+    const sparse =
+      Math.max(
+        bandwidth.in_bits_per_second.length,
+        bandwidth.out_bits_per_second.length,
+        bandwidth.in_utilization_percent.length,
+        bandwidth.out_utilization_percent.length,
+      ) < 3;
     chart.setOption({
       backgroundColor: "transparent",
       color: ["#68d2ad", "#e7aa64", "#70a9e8", "#ce7f91"],
@@ -372,7 +407,8 @@ function DeviceDetailV1({
       ].map(([name, points, axis]) => ({
         name,
         type: "line",
-        showSymbol: false,
+        showSymbol: sparse,
+        symbolSize: 4,
         smooth: false,
         yAxisIndex: axis as number,
         data: (points as DeviceBandwidth["in_bits_per_second"]).map((point) => [
@@ -554,6 +590,14 @@ function DeviceDetailV1({
   const latestLatency = metricsQuery.data?.latency.at(-1)?.value;
   const latestLoss = metricsQuery.data?.packet_loss_percent.at(-1)?.value;
   const bandwidthSummary = bandwidthQuery.data?.summary;
+  const bandwidthSamples = bandwidthQuery.data
+    ? Math.max(
+        bandwidthQuery.data.in_bits_per_second.length,
+        bandwidthQuery.data.out_bits_per_second.length,
+        bandwidthQuery.data.in_utilization_percent.length,
+        bandwidthQuery.data.out_utilization_percent.length,
+      )
+    : 0;
   const upCount = interfaces.filter((item) => item.oper_status === 1).length;
   const memoryUsage = device
     ? formatMemory(device.memory_used_bytes, device.memory_total_bytes)
@@ -803,12 +847,19 @@ function DeviceDetailV1({
             / {formatMbps(bandwidthSummary?.peak_out_bits_per_second)} out ·
             Peak port utilization {formatPercent(peakPortUtilization)}
           </p>
-          <div
-            className="echarts-container"
-            ref={bandwidthChartElement}
-            role="img"
-            aria-label={`${device.name} aggregate bandwidth and utilization`}
-          />
+          {bandwidthSamples > 0 ? (
+            <div
+              className="echarts-container"
+              ref={bandwidthChartElement}
+              role="img"
+              aria-label={`${device.name} aggregate bandwidth and utilization`}
+            />
+          ) : (
+            <p className="muted">
+              No interface telemetry in this range. Bandwidth and utilization
+              are polled over SNMP; ping-only devices have no samples.
+            </p>
+          )}
         </>
       )}
 
@@ -857,6 +908,7 @@ function DeviceDetailV1({
               <tr>
                 <th>Interface</th>
                 <th>Admin / oper</th>
+                <th>Connected to</th>
                 <th>Effective speed</th>
                 <th>In / out</th>
                 <th>Utilization</th>
@@ -867,6 +919,11 @@ function DeviceDetailV1({
               {interfaces.map((item) => {
                 const summary = summaryById.get(item.id);
                 const speed = item.speed_override_bps ?? item.speed_bps;
+                const attachments =
+                  connectivityById.get(item.id)?.attachments ?? [];
+                const attachmentText = attachments
+                  .map((attachment) => attachmentLabel(attachment))
+                  .join(", ");
                 return (
                   <tr
                     key={item.id}
@@ -885,6 +942,21 @@ function DeviceDetailV1({
                       )}
                     </td>
                     <td>{statusLabel(item.admin_status)} / {statusLabel(item.oper_status)}</td>
+                    <td>
+                      {attachments.length === 0 ? (
+                        <span className="muted">—</span>
+                      ) : (
+                        <span title={attachmentText}>
+                          {attachments
+                            .slice(0, 3)
+                            .map((attachment) => attachmentLabel(attachment))
+                            .join(", ")}
+                          {attachments.length > 3
+                            ? ` +${attachments.length - 3}`
+                            : ""}
+                        </span>
+                      )}
+                    </td>
                     <td>
                       {editingInterfaceId === item.id ? (
                         <div className="speed-editor">

@@ -1,6 +1,8 @@
 schema_version: 1
 name: cisco-iosxe
 inherits: cisco-ios
+vendor: Cisco
+os_family: iosxe
 match:
   sysObjectID_prefix: 1.3.6.1.4.1.9.1
   sysDescr_regex: "Cisco IOS XE"

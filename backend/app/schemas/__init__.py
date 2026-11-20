@@ -20,6 +20,17 @@ from app.schemas.device_group import (
     DeviceGroupUpdate,
     GroupMembersUpdate,
 )
+from app.schemas.discovery import (
+    DiscoveryCandidateApprove,
+    DiscoveryCandidateIgnore,
+    DiscoveryCandidateRead,
+    DiscoveryRunRead,
+    DiscoverySubnetCreate,
+    DiscoverySubnetCredentialRead,
+    DiscoverySubnetRead,
+    DiscoverySubnetUpdate,
+    DiscoverySummary,
+)
 from app.schemas.interface import (
     BandwidthSummary,
     InterfaceMetrics,
@@ -58,6 +69,15 @@ __all__ = [
     "DeviceStatusList",
     "DeviceStatusRead",
     "DeviceUpdate",
+    "DiscoveryCandidateApprove",
+    "DiscoveryCandidateIgnore",
+    "DiscoveryCandidateRead",
+    "DiscoveryRunRead",
+    "DiscoverySubnetCreate",
+    "DiscoverySubnetCredentialRead",
+    "DiscoverySubnetRead",
+    "DiscoverySubnetUpdate",
+    "DiscoverySummary",
     "GroupMembersUpdate",
     "InterfaceMetrics",
     "LinkSpeedOverrideUpdate",

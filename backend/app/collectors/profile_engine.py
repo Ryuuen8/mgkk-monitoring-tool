@@ -12,7 +12,14 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.collectors.base import HealthData, NeighborData, SystemInfo
+from app.collectors.base import (
+    HealthData,
+    Layer2Result,
+    NeighborData,
+    RouteEntry,
+    RoutingNeighborState,
+    SystemInfo,
+)
 from app.collectors.generic_snmp import collector as generic
 from app.profiles.schema import ProfileMetric, ResolvedProfile
 
@@ -62,6 +69,9 @@ class ProfileResult:
     device_kinds: dict[str, str] = field(default_factory=dict)
     neighbors: list[NeighborData] = field(default_factory=list)
     snapshots: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    routes: list[RouteEntry] = field(default_factory=list)
+    routing_neighbors: list[RoutingNeighborState] = field(default_factory=list)
+    layer2: Layer2Result | None = None
     per_vlan_walk: bool = False
 
 

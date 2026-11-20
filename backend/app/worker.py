@@ -20,28 +20,49 @@ from typing import Any
 
 from dotenv import load_dotenv
 from prometheus_client import Gauge, start_http_server
-from sqlalchemy import Select, select
+from sqlalchemy import Select, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from app.collectors import get_collector, ssh
-from app.collectors.base import CollectionResult, NeighborData
+from app.collectors.base import (
+    BridgeData,
+    CollectionResult,
+    Layer2Result,
+    MacData,
+    NeighborData,
+    RouteEntry,
+    RoutingNeighborState,
+    StpPortData,
+    VlanData,
+)
 from app.collectors.cisco.collector import (
     _merge_neighbors,
     poll_cdp_neighbors,
     poll_stack_members,
 )
 from app.collectors.generic_snmp import collector as generic_snmp
+from app.collectors.layer2 import poll_layer2, poll_vlan_bridge
 from app.collectors.profile_engine import ProfileResult, poll_profile
+from app.collectors.routing import poll_routing
 from app.db.session import SessionLocal
 from app.models import (
+    AlertEvent,
     CollectorType,
     CredentialType,
     Device,
     DeviceCheckType,
     DeviceNeighbor,
     DeviceSnapshot,
+    MacEntry,
     NetworkInterface,
+    RoutingNeighbor,
+    RoutingRoute,
+    RoutingSnapshot,
+    StpBridge,
+    StpPort,
+    Vlan,
+    VlanPort,
 )
 from app.models.credentials import SnmpAuthProtocol, SnmpPrivacyProtocol
 from app.profiles import (
@@ -53,6 +74,18 @@ from app.profiles import (
 )
 from app.services import events
 from app.services.credentials import decrypt_secret
+from app.services.discovery import (
+    claim_next_run,
+    enqueue_due_runs,
+    execute_run,
+    recover_interrupted_runs,
+)
+from app.services.topology import (
+    DEFAULT_STALE_AFTER_SECONDS,
+    NEIGHBORS_KIND,
+    record_collection_state,
+    refresh_topology,
+)
 from app.telemetry import THRESHOLD_METRICS, telemetry
 
 load_dotenv()
@@ -62,6 +95,19 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(message)s",
 )
 logger = logging.getLogger(__name__)
+
+ROUTING_KIND = "routing"
+#: Route-table snapshots kept per device; older ones are pruned on save.
+ROUTING_SNAPSHOT_RETENTION = 24
+LAYER2_KIND = "layer2"
+#: Per-VLAN BRIDGE-MIB walks are heavy; keep the last result for this long.
+LAYER2_VLAN_WALK_INTERVAL_SECONDS = 300.0
+LAYER2_MAX_VLAN_WALKS = 64
+#: device id -> (monotonic seconds, per-VLAN walk results)
+_LAYER2_VLAN_CACHE: dict[
+    int,
+    tuple[float, list[tuple[list[MacData], BridgeData | None, list[StpPortData]]]],
+] = {}
 
 # Labels stay low-cardinality: name, site code, and the stable device UUID.
 # `device` remains for dashboards; `device_id` keeps history stable on rename.
@@ -330,6 +376,37 @@ async def collect_telemetry(device: Device) -> CollectionResult | ProfileResult:
         result = await poll_profile(
             engine, auth, target, profile, device_name=device.name
         )
+        if profile.routing:
+            routes, routing_neighbors = await poll_routing(engine, auth, target)
+            result.routes = routes
+            result.routing_neighbors = routing_neighbors
+        if profile.switching:
+            layer2 = await poll_layer2(engine, auth, target)
+            if profile.per_vlan_walk and layer2.vlans:
+                for macs, per_vlan_bridge, stp_ports in (
+                    await _vlan_walk_results(
+                        device, engine, target, layer2.vlans, profile
+                    )
+                ):
+                    layer2.macs.extend(macs)
+                    if per_vlan_bridge is not None:
+                        layer2.bridges.append(per_vlan_bridge)
+                    layer2.stp_ports.extend(stp_ports)
+                layer2.macs = list(
+                    {
+                        (mac.vlan_id, mac.mac): mac for mac in layer2.macs
+                    }.values()
+                )
+                layer2.bridges = list(
+                    {bridge.vlan_id: bridge for bridge in layer2.bridges}.values()
+                )
+                layer2.stp_ports = list(
+                    {
+                        (port.vlan_id, port.interface): port
+                        for port in layer2.stp_ports
+                    }.values()
+                )
+            result.layer2 = layer2
         if device.collector is CollectorType.CISCO:
             try:
                 cdp = await poll_cdp_neighbors(engine, auth, target)
@@ -354,6 +431,13 @@ async def collect_telemetry(device: Device) -> CollectionResult | ProfileResult:
                 )
             else:
                 result.snapshots.update(ssh.snapshots(outputs))
+                extras = ssh.missing_interface_neighbors(
+                    result.neighbors, ssh.neighbors_from_outputs(outputs)
+                )
+                if extras:
+                    result.neighbors = _merge_neighbors(
+                        [*result.neighbors, *extras]
+                    )
     finally:
         engine.close_dispatcher()
     return result
@@ -426,8 +510,10 @@ async def save_interface_telemetry(
     for walk_index, data in interfaces.items():
         name = str(data["name"])
         row = existing.get(walk_index)
-        if row is not None and row.name != name:
-            row = next((item for item in existing.values() if item.name == name), None)
+        if row is None or row.name != name:
+            moved = next((item for item in existing.values() if item.name == name), None)
+            if moved is not None:
+                row = moved
         is_new = row is None
         previous_oper = row.oper_status if row is not None else None
         previous_admin = row.admin_status if row is not None else None
@@ -588,6 +674,7 @@ async def save_neighbors(
                 remote_interface=neighbor.remote_interface,
                 remote_platform=neighbor.remote_platform,
                 remote_address=neighbor.remote_address,
+                remote_mac=neighbor.remote_mac,
                 capabilities=neighbor.capabilities,
                 first_seen_at=now,
                 last_seen_at=now,
@@ -596,11 +683,436 @@ async def save_neighbors(
         else:
             row.remote_platform = neighbor.remote_platform
             row.remote_address = neighbor.remote_address
+            row.remote_mac = neighbor.remote_mac
             row.capabilities = neighbor.capabilities
             row.last_seen_at = now
     for existing_key, row in existing.items():
         if existing_key not in seen:
             await session.delete(row)
+
+
+async def save_routing(
+    session: AsyncSession,
+    device: Device,
+    routes: list[RouteEntry],
+    neighbors: list[RoutingNeighborState],
+    *,
+    now: datetime | None = None,
+) -> None:
+    """Store a route snapshot, upsert adjacencies, and flag gateway changes."""
+    moment = now or datetime.now(UTC)
+    site = device.site.code
+    default = next(
+        (route for route in routes if route.is_default and route.next_hop), None
+    )
+    gateway = default.next_hop if default else None
+    previous = await session.scalar(
+        select(RoutingSnapshot)
+        .where(RoutingSnapshot.device_id == device.id)
+        .order_by(RoutingSnapshot.id.desc())
+        .limit(1)
+    )
+    if (
+        previous is not None
+        and previous.default_gateway != gateway
+        and gateway is not None
+    ):
+        telemetry.inc_device_counter(
+            "default_route_changes_total", device.name, site
+        )
+        session.add(
+            AlertEvent(
+                fingerprint=f"default-route:{device.id}",
+                alertname="DefaultRouteChanged",
+                device_id=device.id,
+                device_name=device.name,
+                site=site,
+                severity="warning",
+                status="firing",
+                starts_at=moment,
+                last_received_at=moment,
+                summary=f"{device.name} default route changed to {gateway}",
+                description=(
+                    "Previous gateway: " + (previous.default_gateway or "none")
+                ),
+                labels={"device": device.name, "site": site, "gateway": gateway},
+                annotations={"previous_gateway": previous.default_gateway or ""},
+                raw={},
+            )
+        )
+        await events.publish_event(
+            "default_route_changed",
+            {
+                "device": device.name,
+                "site": site,
+                "gateway": gateway,
+                "previous_gateway": previous.default_gateway,
+            },
+        )
+
+    snapshot = RoutingSnapshot(
+        device_id=device.id,
+        captured_at=moment,
+        route_count=len(routes),
+        default_gateway=gateway,
+        default_interface=default.out_interface if default else None,
+    )
+    session.add(snapshot)
+    await session.flush()
+    session.add_all(
+        [
+            RoutingRoute(
+                snapshot_id=snapshot.id,
+                destination=route.destination[:64],
+                prefix_length=route.prefix_length,
+                next_hop=route.next_hop,
+                out_interface=(
+                    route.out_interface[:128] if route.out_interface else None
+                ),
+                protocol=route.protocol,
+                metric=route.metric,
+                is_default=route.is_default,
+            )
+            for route in routes
+        ]
+    )
+    stale_snapshot_ids = await session.scalars(
+        select(RoutingSnapshot.id)
+        .where(RoutingSnapshot.device_id == device.id)
+        .order_by(RoutingSnapshot.id.desc())
+        .offset(ROUTING_SNAPSHOT_RETENTION)
+    )
+    expired = list(stale_snapshot_ids)
+    if expired:
+        await session.execute(
+            delete(RoutingSnapshot).where(RoutingSnapshot.id.in_(expired))
+        )
+
+    existing = {
+        (row.protocol, row.neighbor_id): row
+        for row in await session.scalars(
+            select(RoutingNeighbor).where(RoutingNeighbor.device_id == device.id)
+        )
+    }
+    seen: set[tuple[str, str]] = set()
+    for neighbor in neighbors:
+        key = (neighbor.protocol, neighbor.neighbor_id[:64])
+        seen.add(key)
+        row = existing.get(key)
+        if row is None:
+            row = RoutingNeighbor(
+                device_id=device.id,
+                protocol=neighbor.protocol,
+                neighbor_id=neighbor.neighbor_id[:64],
+                state=neighbor.state,
+                state_code=neighbor.state_code,
+                area=neighbor.area,
+                remote_as=neighbor.remote_as,
+                up=neighbor.up,
+                first_seen_at=moment,
+                last_seen_at=moment,
+            )
+            session.add(row)
+        else:
+            row.state = neighbor.state
+            row.state_code = neighbor.state_code
+            row.area = neighbor.area
+            row.remote_as = neighbor.remote_as
+            row.up = neighbor.up
+            row.last_seen_at = moment
+    for existing_key, row in existing.items():
+        if existing_key not in seen:
+            await session.delete(row)
+
+    for protocol, total_label, up_label in (
+        ("ospf", "routing_ospf_neighbors_total", "routing_ospf_neighbors_up"),
+        ("bgp", "routing_bgp_peers_total", "routing_bgp_peers_up"),
+    ):
+        reported = [item for item in neighbors if item.protocol == protocol]
+        telemetry.set_device_gauge(
+            total_label, device.name, site, float(len(reported))
+        )
+        telemetry.set_device_gauge(
+            up_label, device.name, site, float(sum(1 for item in reported if item.up))
+        )
+
+
+async def _vlan_walk_results(
+    device: Device,
+    engine: Any,
+    target: Any,
+    vlans: list[VlanData],
+    profile: ResolvedProfile,
+) -> list[tuple[list[MacData], BridgeData | None, list[StpPortData]]]:
+    """Walk Cisco per-VLAN BRIDGE-MIB instances, cached between polls."""
+    moment = time.monotonic()
+    interval = profile.scalar_flag(
+        "vlan_walk_interval_seconds", LAYER2_VLAN_WALK_INTERVAL_SECONDS
+    )
+    cached = _LAYER2_VLAN_CACHE.get(device.id)
+    if cached is not None and moment - cached[0] < interval:
+        return cached[1]
+    limit = int(profile.scalar_flag("max_vlan_walks", LAYER2_MAX_VLAN_WALKS))
+    wanted = sorted(
+        {vlan.vlan_id for vlan in vlans if vlan.status == "active"}
+    )[: max(0, limit)]
+    results: list[tuple[list[MacData], BridgeData | None, list[StpPortData]]] = []
+    for vlan_id in wanted:
+        try:
+            auth, context = generic_snmp.vlan_auth(device, vlan_id)
+            results.append(
+                await poll_vlan_bridge(
+                    engine,
+                    auth,
+                    target,
+                    vlan_id,
+                    context=context,
+                    if_auth=generic_snmp.auth_for_device(device),
+                )
+            )
+        except (OSError, RuntimeError) as exc:
+            logger.info(
+                "VLAN %s walk failed for %s: %s",
+                vlan_id,
+                device.name,
+                type(exc).__name__,
+            )
+            break
+    _LAYER2_VLAN_CACHE[device.id] = (moment, results)
+    return results
+
+
+async def save_layer2(
+    session: AsyncSession,
+    device: Device,
+    layer2: Layer2Result,
+    *,
+    now: datetime | None = None,
+) -> None:
+    """Store VLANs, membership, MAC entries and spanning tree for one device."""
+    moment = now or datetime.now(UTC)
+    site = device.site.code
+
+    if layer2.vlans:
+        existing_vlans = {
+            row.vlan_id: row
+            for row in await session.scalars(
+                select(Vlan).where(Vlan.device_id == device.id)
+            )
+        }
+        seen_vlans: set[int] = set()
+        for vlan in layer2.vlans:
+            seen_vlans.add(vlan.vlan_id)
+            vlan_row = existing_vlans.get(vlan.vlan_id)
+            if vlan_row is None:
+                session.add(
+                    Vlan(
+                        device_id=device.id,
+                        vlan_id=vlan.vlan_id,
+                        name=vlan.name,
+                        status=vlan.status,
+                        source=vlan.source,
+                    )
+                )
+            else:
+                vlan_row.name = vlan.name
+                vlan_row.status = vlan.status
+                vlan_row.source = vlan.source
+        for vlan_id, stale_vlan in existing_vlans.items():
+            if vlan_id not in seen_vlans:
+                await session.delete(stale_vlan)
+
+    if layer2.ports:
+        existing_ports = {
+            (row.interface, row.vlan_id): row
+            for row in await session.scalars(
+                select(VlanPort).where(VlanPort.device_id == device.id)
+            )
+        }
+        seen_ports: set[tuple[str, int]] = set()
+        for port in layer2.ports:
+            port_key = (port.interface, port.vlan_id)
+            seen_ports.add(port_key)
+            port_row = existing_ports.get(port_key)
+            if port_row is None:
+                session.add(
+                    VlanPort(
+                        device_id=device.id,
+                        interface=port.interface,
+                        vlan_id=port.vlan_id,
+                        tagged=port.tagged,
+                        pvid=port.pvid,
+                    )
+                )
+            else:
+                port_row.tagged = port.tagged
+                port_row.pvid = port.pvid
+        for port_key, stale_port in existing_ports.items():
+            if port_key not in seen_ports:
+                await session.delete(stale_port)
+
+    if layer2.macs:
+        existing_macs = {
+            (row.vlan_id, row.mac): row
+            for row in await session.scalars(
+                select(MacEntry).where(MacEntry.device_id == device.id)
+            )
+        }
+        seen_macs: set[tuple[int, str]] = set()
+        for mac in layer2.macs:
+            mac_key = (mac.vlan_id, mac.mac)
+            seen_macs.add(mac_key)
+            mac_row = existing_macs.get(mac_key)
+            if mac_row is None:
+                session.add(
+                    MacEntry(
+                        device_id=device.id,
+                        vlan_id=mac.vlan_id,
+                        mac=mac.mac,
+                        interface=mac.interface,
+                        entry_type=mac.entry_type,
+                        first_seen_at=moment,
+                        last_seen_at=moment,
+                    )
+                )
+            else:
+                mac_row.interface = mac.interface
+                mac_row.entry_type = mac.entry_type
+                mac_row.last_seen_at = moment
+        for mac_key, stale_mac in existing_macs.items():
+            if mac_key not in seen_macs:
+                await session.delete(stale_mac)
+
+    if layer2.bridges:
+        previous = {
+            row.vlan_id: row
+            for row in await session.scalars(
+                select(StpBridge).where(StpBridge.device_id == device.id)
+            )
+        }
+        previous_roots = {
+            vlan for vlan, row in previous.items() if row.is_root
+        }
+        current_roots = {
+            bridge.vlan_id for bridge in layer2.bridges if bridge.is_root
+        }
+        if previous and previous_roots != current_roots:
+            telemetry.inc_device_counter(
+                "stp_root_changes_total", device.name, site
+            )
+            session.add(
+                AlertEvent(
+                    fingerprint=f"stp-root:{device.id}",
+                    alertname="StpRootBridgeChanged",
+                    device_id=device.id,
+                    device_name=device.name,
+                    site=site,
+                    severity="warning",
+                    status="firing",
+                    starts_at=moment,
+                    last_received_at=moment,
+                    summary=f"{device.name} spanning-tree root bridge changed",
+                    description=(
+                        "Root VLANs: "
+                        + (",".join(str(vlan) for vlan in sorted(current_roots)) or "none")
+                    ),
+                    labels={"device": device.name, "site": site},
+                    annotations={
+                        "previous_root_vlans": ",".join(
+                            str(vlan) for vlan in sorted(previous_roots)
+                        )
+                    },
+                    raw={},
+                )
+            )
+            await events.publish_event(
+                "stp_root_changed",
+                {
+                    "device": device.name,
+                    "site": site,
+                    "root_vlans": sorted(current_roots),
+                },
+            )
+        seen_bridges: set[int] = set()
+        for bridge in layer2.bridges:
+            seen_bridges.add(bridge.vlan_id)
+            bridge_row = previous.get(bridge.vlan_id)
+            if bridge_row is None:
+                session.add(
+                    StpBridge(
+                        device_id=device.id,
+                        vlan_id=bridge.vlan_id,
+                        bridge_address=bridge.bridge_address,
+                        priority=bridge.priority,
+                        root_address=bridge.root_address,
+                        root_port=bridge.root_port,
+                        is_root=bridge.is_root,
+                        topology_changes=bridge.topology_changes,
+                        captured_at=moment,
+                    )
+                )
+            else:
+                bridge_row.bridge_address = bridge.bridge_address
+                bridge_row.priority = bridge.priority
+                bridge_row.root_address = bridge.root_address
+                bridge_row.root_port = bridge.root_port
+                bridge_row.is_root = bridge.is_root
+                bridge_row.topology_changes = bridge.topology_changes
+                bridge_row.captured_at = moment
+        for vlan_id, stale_bridge in previous.items():
+            if vlan_id not in seen_bridges:
+                await session.delete(stale_bridge)
+
+    if layer2.stp_ports:
+        existing_stp = {
+            (row.vlan_id, row.interface): row
+            for row in await session.scalars(
+                select(StpPort).where(StpPort.device_id == device.id)
+            )
+        }
+        seen_stp: set[tuple[int, str]] = set()
+        for stp_port in layer2.stp_ports:
+            stp_key = (stp_port.vlan_id, stp_port.interface)
+            seen_stp.add(stp_key)
+            stp_row = existing_stp.get(stp_key)
+            if stp_row is None:
+                session.add(
+                    StpPort(
+                        device_id=device.id,
+                        vlan_id=stp_port.vlan_id,
+                        interface=stp_port.interface,
+                        state=stp_port.state,
+                        role=stp_port.role,
+                    )
+                )
+            else:
+                stp_row.state = stp_port.state
+                stp_row.role = stp_port.role
+        for stp_key, stale_stp in existing_stp.items():
+            if stp_key not in seen_stp:
+                await session.delete(stale_stp)
+
+    if layer2.vlans:
+        telemetry.set_device_gauge(
+            "device_vlan_count", device.name, site, float(len(layer2.vlans))
+        )
+    if layer2.macs:
+        telemetry.set_device_gauge(
+            "device_mac_entries", device.name, site, float(len(layer2.macs))
+        )
+    if layer2.bridges:
+        telemetry.set_device_gauge(
+            "device_stp_root_vlans",
+            device.name,
+            site,
+            float(sum(1 for bridge in layer2.bridges if bridge.is_root)),
+        )
+        telemetry.set_device_gauge(
+            "device_stp_topology_changes",
+            device.name,
+            site,
+            float(sum(bridge.topology_changes for bridge in layer2.bridges)),
+        )
 
 
 async def routeros_api_check(
@@ -843,6 +1355,30 @@ async def poll_device(
                             session, device, collected.interfaces
                         )
                 await save_neighbors(session, device, collected.neighbors)
+                await record_collection_state(
+                    session, device.id, NEIGHBORS_KIND
+                )
+                if collected.routes or collected.routing_neighbors:
+                    await save_routing(
+                        session,
+                        device,
+                        collected.routes,
+                        collected.routing_neighbors,
+                    )
+                    await record_collection_state(
+                        session, device.id, ROUTING_KIND
+                    )
+                if collected.layer2 is not None and (
+                    collected.layer2.vlans
+                    or collected.layer2.ports
+                    or collected.layer2.macs
+                    or collected.layer2.bridges
+                    or collected.layer2.stp_ports
+                ):
+                    await save_layer2(session, device, collected.layer2)
+                    await record_collection_state(
+                        session, device.id, LAYER2_KIND
+                    )
                 DEVICE_NEIGHBOR_COUNT.labels(
                     device.name, device.site.code
                 ).set(len(collected.neighbors))
@@ -869,7 +1405,14 @@ async def poll_device(
                     # Publish before rollback: rollback expires the loaded site.
                     _publish_snmp_up(device, 0)
                 name = device.name
+                device_id = device.id
                 await session.rollback()
+                await record_collection_state(
+                    session,
+                    device_id,
+                    NEIGHBORS_KIND,
+                    error=type(exc).__name__,
+                )
                 logger.warning(
                     "SNMP telemetry error for %s: %s",
                     name,
@@ -988,6 +1531,21 @@ def _poll_concurrency() -> int:
     return max(1, value)
 
 
+def _topology_settings() -> tuple[float, float]:
+    """Return ``(refresh_seconds, stale_after_seconds)`` for topology links."""
+
+    def number(name: str, default: float) -> float:
+        try:
+            return max(1.0, float(os.getenv(name, str(default))))
+        except ValueError:
+            return default
+
+    return (
+        number("TOPOLOGY_REFRESH_SECONDS", 300.0),
+        number("TOPOLOGY_STALE_SECONDS", DEFAULT_STALE_AFTER_SECONDS),
+    )
+
+
 async def run_poller(
     *,
     tick_seconds: float | None = None,
@@ -1008,9 +1566,35 @@ async def run_poller(
     last_profile_signature = profile_signature()
     logger.info("Poller started (tick=%.1fs)", tick)
 
+    try:
+        recovered = await recover_interrupted_runs(session_factory)
+    except Exception:
+        logger.exception("Discovery recovery failed")
+    else:
+        if recovered:
+            logger.warning(
+                "Marked %d interrupted discovery run(s) as failed", recovered
+            )
+    discovery_task: asyncio.Task[None] | None = None
+    topology_interval, topology_stale = _topology_settings()
+    last_topology_refresh = 0.0
+    topology_task: asyncio.Task[None] | None = None
+
     async def poll_one(device_id: int) -> None:
         async with semaphore:
             await poll_device_by_id(session_factory, device_id, pinger)
+
+    async def refresh_topology_task() -> None:
+        result = await refresh_topology(
+            session_factory, stale_after_seconds=topology_stale
+        )
+        logger.info(
+            "Topology refresh: %d link(s), %d active, %d unresolved, %d stale",
+            result.links,
+            result.active,
+            result.unresolved,
+            result.stale,
+        )
 
     while True:
         current_signature = profile_signature()
@@ -1045,6 +1629,38 @@ async def run_poller(
                 in_flight[device_id] = asyncio.create_task(poll_one(device_id))
             if due:
                 logger.info("Scheduled %d device check(s): %s", len(due), due)
+            if discovery_task is not None and discovery_task.done():
+                if not discovery_task.cancelled():
+                    error = discovery_task.exception()
+                    if error is not None:
+                        logger.error(
+                            "Discovery task failed: %s", type(error).__name__
+                        )
+                discovery_task = None
+            if discovery_task is None:
+                queued = await enqueue_due_runs(session_factory)
+                if queued:
+                    logger.info("Queued discovery run(s): %s", queued)
+                run_id = await claim_next_run(session_factory)
+                if run_id is not None:
+                    logger.info("Starting discovery run %s", run_id)
+                    discovery_task = asyncio.create_task(
+                        execute_run(session_factory, run_id)
+                    )
+            if topology_task is not None and topology_task.done():
+                if not topology_task.cancelled():
+                    error = topology_task.exception()
+                    if error is not None:
+                        logger.error(
+                            "Topology refresh failed: %s", type(error).__name__
+                        )
+                topology_task = None
+            if (
+                topology_task is None
+                and time.monotonic() - last_topology_refresh >= topology_interval
+            ):
+                last_topology_refresh = time.monotonic()
+                topology_task = asyncio.create_task(refresh_topology_task())
         except Exception:  # keep the worker alive across DB/network blips
             logger.exception("Poll cycle failed")
         await asyncio.sleep(tick)

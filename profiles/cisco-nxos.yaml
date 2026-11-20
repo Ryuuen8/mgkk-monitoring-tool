@@ -1,6 +1,9 @@
 schema_version: 1
 name: cisco-nxos
 inherits: generic-snmp
+vendor: Cisco
+device_type: switch
+os_family: nxos
 match:
   sysDescr_regex: "Cisco NX-OS"
 metrics:
@@ -93,9 +96,15 @@ metrics:
     ok_values: [2]
 flags:
   per_vlan_walk: true
+  vlan_walk_interval_seconds: 300
+  max_vlan_walks: 64
+  routing: true
+  switching: true
 ssh:
   enabled: false
   commands:
     - show version
     - show inventory
+    - show cdp neighbors detail
+    - show lldp neighbors detail
   max_sessions: 1

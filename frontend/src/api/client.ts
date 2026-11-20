@@ -31,6 +31,7 @@ export type SnmpPrivacyProtocol = components["schemas"]["SnmpPrivacyProtocol"];
 export type DeviceCreate = components["schemas"]["DeviceCreate"];
 export type DeviceUpdate = components["schemas"]["DeviceUpdate"];
 export type Site = components["schemas"]["SiteRead"];
+export type SitesPage = components["schemas"]["Page_SiteRead_"];
 export type SiteV1 = components["schemas"]["SiteV1Read"];
 export type DeviceGroup = components["schemas"]["DeviceGroupRead"];
 export type MetricPoint = components["schemas"]["MetricPoint"];
@@ -47,6 +48,10 @@ export type BandwidthRangeHours =
 export type BandwidthSummary = components["schemas"]["BandwidthSummary"];
 export type DeviceBandwidth = components["schemas"]["DeviceBandwidth"];
 export type NetworkInterface = components["schemas"]["NetworkInterfaceRead"];
+export type InterfaceConnectivity =
+  components["schemas"]["InterfaceConnectivityV1Read"];
+export type InterfaceAttachment =
+  components["schemas"]["InterfaceAttachmentV1Read"];
 export type AlertEvent = components["schemas"]["AlertEventRead"];
 export type MaintenanceWindow = components["schemas"]["MaintenanceWindowRead"];
 export type MaintenanceWindowCreate =
@@ -57,6 +62,20 @@ export type ProfileCoverage = components["schemas"]["ProfileCoverageRead"];
 export type AuditLogEntry = components["schemas"]["AuditLogRead"];
 export type ProfileFileSummary = components["schemas"]["ProfileFileSummary"];
 export type ProfileFileRead = components["schemas"]["ProfileFileRead"];
+export type Topology = components["schemas"]["TopologyV1Read"];
+export type TopologyNode = components["schemas"]["TopologyNodeV1Read"];
+export type TopologyLink = components["schemas"]["TopologyLinkV1Read"];
+export type TopologyMetrics = Pick<Topology, "metrics_available" | "generated_at">;
+export type DiscoverySubnet = components["schemas"]["DiscoverySubnetRead"];
+export type DiscoveryRun = components["schemas"]["DiscoveryRunRead"];
+export type DiscoveryCandidate = components["schemas"]["DiscoveryCandidateRead"];
+export type DiscoverySummary = components["schemas"]["DiscoverySummary"];
+export type DiscoverySubnetsPage =
+  components["schemas"]["Page_DiscoverySubnetRead_"];
+export type DiscoveryRunsPage =
+  components["schemas"]["Page_DiscoveryRunRead_"];
+export type DiscoveryCandidatesPage =
+  components["schemas"]["Page_DiscoveryCandidateRead_"];
 
 export const DEVICE_TYPES: DeviceType[] = [
   "router",

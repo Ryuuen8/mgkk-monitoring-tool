@@ -73,7 +73,86 @@ class NeighborData(BaseModel):
     remote_interface: str | None = None
     remote_platform: str | None = None
     remote_address: str | None = None
+    remote_mac: str | None = None
     capabilities: str | None = None
+
+
+@dataclass(frozen=True)
+class RouteEntry:
+    """One routing-table entry as reported by IP-FORWARD-MIB."""
+
+    destination: str
+    prefix_length: int
+    next_hop: str | None = None
+    out_interface: str | None = None
+    protocol: str = "other"
+    metric: int | None = None
+    is_default: bool = False
+
+
+@dataclass(frozen=True)
+class RoutingNeighborState:
+    """One OSPF or BGP adjacency; only its state becomes a metric."""
+
+    protocol: Literal["ospf", "bgp"]
+    neighbor_id: str
+    state: str
+    state_code: int | None = None
+    area: str | None = None
+    remote_as: int | None = None
+    up: bool = False
+
+
+@dataclass(frozen=True)
+class VlanData:
+    vlan_id: int
+    name: str | None = None
+    status: str = "active"
+    source: str = "snmp"
+
+
+@dataclass(frozen=True)
+class PortVlanData:
+    vlan_id: int
+    interface: str
+    tagged: bool = True
+    pvid: bool = False
+
+
+@dataclass(frozen=True)
+class MacData:
+    vlan_id: int
+    mac: str
+    interface: str | None
+    entry_type: str = "dynamic"
+
+
+@dataclass(frozen=True)
+class BridgeData:
+    vlan_id: int
+    bridge_address: str | None = None
+    priority: int | None = None
+    root_address: str | None = None
+    root_port: str | None = None
+    is_root: bool = False
+    topology_changes: int = 0
+
+
+@dataclass(frozen=True)
+class StpPortData:
+    vlan_id: int
+    interface: str
+    state: str
+    role: str | None = None
+
+
+@dataclass
+class Layer2Result:
+    vlans: list[VlanData] = field(default_factory=list)
+    ports: list[PortVlanData] = field(default_factory=list)
+    macs: list[MacData] = field(default_factory=list)
+    bridges: list[BridgeData] = field(default_factory=list)
+    stp_ports: list[StpPortData] = field(default_factory=list)
 
 
 @dataclass
@@ -83,6 +162,9 @@ class CollectionResult:
     health: HealthData | None = None
     neighbors: list[NeighborData] = field(default_factory=list)
     snapshots: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    routes: list[RouteEntry] = field(default_factory=list)
+    routing_neighbors: list[RoutingNeighborState] = field(default_factory=list)
+    layer2: Layer2Result | None = None
 
 
 class BaseCollector(ABC):

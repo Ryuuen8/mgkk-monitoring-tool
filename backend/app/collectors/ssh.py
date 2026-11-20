@@ -14,6 +14,7 @@ from typing import Any
 
 from netmiko import ConnectHandler
 
+from app.collectors.base import NeighborData
 from app.models import CollectorType, CredentialType, Device, OsFamily
 from app.profiles import ProfileSSH
 from app.services.credentials import decrypt_secret
@@ -55,6 +56,30 @@ _SERIAL_PATTERNS = (
     re.compile(r"(?im)^SN:\s*([^,\s]+)"),
 )
 _HOSTNAME_PATTERN = re.compile(r"(?m)^([\w.-]+)\s+uptime is\b")
+
+_BLOCK_SEPARATOR = re.compile(r"(?m)^\s*-{3,}\s*$")
+_CDP_DEVICE = re.compile(r"(?m)^\s*Device ID:\s*(.+?)\s*$")
+_CDP_INTERFACE = re.compile(
+    r"(?m)^\s*Interface:\s*([^,]+?)\s*,\s*"
+    r"Port ID \(outgoing port\):\s*(.+?)\s*$"
+)
+_CDP_PLATFORM = re.compile(
+    r"(?m)^\s*Platform:\s*(.+?)\s*,\s*Capabilities:\s*(.*?)\s*$"
+)
+_CDP_ADDRESS = re.compile(r"(?m)^\s*IP(?:v4)? address:\s*(\S+)\s*$")
+_LLDP_LOCAL = re.compile(
+    r"(?m)^\s*Local (?:Intf|Port id):\s*(\S+)\s*$", re.IGNORECASE
+)
+_LLDP_CHASSIS = re.compile(r"(?m)^\s*Chassis id:\s*(\S+)\s*$", re.IGNORECASE)
+_LLDP_PORT = re.compile(r"(?m)^\s*Port id:\s*(\S+)\s*$", re.IGNORECASE)
+_LLDP_SYSTEM = re.compile(r"(?m)^\s*System Name:\s*(.+?)\s*$", re.IGNORECASE)
+_LLDP_DESCRIPTION = re.compile(
+    r"(?m)^\s*System Description:\s*(.+?)\s*$", re.IGNORECASE
+)
+_LLDP_CAPABILITIES = re.compile(
+    r"(?m)^\s*System Capabilities:\s*(.+?)\s*$", re.IGNORECASE
+)
+_LLDP_ADDRESS = re.compile(r"(?m)^\s*IP(?:v4)?:\s*(\S+)\s*$")
 
 _global_sessions = asyncio.Semaphore(MAX_GLOBAL_SESSIONS)
 _device_sessions: dict[int, tuple[int, asyncio.Semaphore]] = {}
@@ -204,3 +229,103 @@ def snapshots(
     if inventory:
         result["ssh_inventory"] = [inventory]
     return result
+
+
+def _mac_address(value: str) -> str | None:
+    digits = re.sub(r"[.:-]", "", value.strip()).lower()
+    if re.fullmatch(r"[0-9a-f]{12}", digits):
+        return ":".join(digits[index : index + 2] for index in range(0, 12, 2))
+    return None
+
+
+def parse_cdp_neighbors(text: str) -> list[NeighborData]:
+    """Extract adjacencies from ``show cdp neighbors detail`` output."""
+    neighbors: list[NeighborData] = []
+    for block in _BLOCK_SEPARATOR.split(text):
+        device = _CDP_DEVICE.search(block)
+        interface = _CDP_INTERFACE.search(block)
+        if device is None or interface is None:
+            continue
+        platform = _CDP_PLATFORM.search(block)
+        address = _CDP_ADDRESS.search(block)
+        neighbors.append(
+            NeighborData(
+                protocol="cdp",
+                local_interface=interface.group(1).strip(),
+                remote_device=device.group(1).strip(),
+                remote_interface=interface.group(2).strip(),
+                remote_platform=platform.group(1).strip() if platform else None,
+                remote_address=address.group(1) if address else None,
+                capabilities=(
+                    platform.group(2).strip() or None if platform else None
+                ),
+            )
+        )
+    return neighbors
+
+
+def parse_lldp_neighbors(text: str) -> list[NeighborData]:
+    """Extract adjacencies from ``show lldp neighbors detail`` output."""
+    neighbors: list[NeighborData] = []
+    for block in _BLOCK_SEPARATOR.split(text):
+        local = _LLDP_LOCAL.search(block)
+        if local is None:
+            continue
+        chassis = _LLDP_CHASSIS.search(block)
+        port = _LLDP_PORT.search(block)
+        system = _LLDP_SYSTEM.search(block)
+        description = _LLDP_DESCRIPTION.search(block)
+        capabilities = _LLDP_CAPABILITIES.search(block)
+        address = _LLDP_ADDRESS.search(block)
+        chassis_id = chassis.group(1) if chassis else None
+        neighbors.append(
+            NeighborData(
+                protocol="lldp",
+                local_interface=local.group(1).strip(),
+                remote_device=(
+                    system.group(1).strip() if system else chassis_id
+                ),
+                remote_interface=port.group(1).strip() if port else None,
+                remote_platform=(
+                    description.group(1).strip() if description else None
+                ),
+                remote_address=address.group(1) if address else None,
+                remote_mac=(
+                    _mac_address(chassis_id) if chassis_id else None
+                ),
+                capabilities=(
+                    capabilities.group(1).strip() if capabilities else None
+                ),
+            )
+        )
+    return neighbors
+
+
+def neighbors_from_outputs(
+    outputs: Sequence[SSHOutput],
+) -> list[NeighborData]:
+    neighbors: list[NeighborData] = []
+    for item in outputs:
+        command = item.command.strip().lower()
+        if command.startswith("show cdp neighbors"):
+            neighbors.extend(parse_cdp_neighbors(item.output))
+        elif command.startswith("show lldp neighbors"):
+            neighbors.extend(parse_lldp_neighbors(item.output))
+    return neighbors
+
+
+def missing_interface_neighbors(
+    existing: Sequence[NeighborData], parsed: Sequence[NeighborData]
+) -> list[NeighborData]:
+    """SSH adjacencies only fill interfaces that SNMP reported nothing for."""
+    covered = {item.local_interface.strip().lower() for item in existing}
+    seen: set[tuple[str, str, str]] = set()
+    missing: list[NeighborData] = []
+    for item in parsed:
+        local = item.local_interface.strip().lower()
+        key = (local, item.remote_device or "", item.remote_interface or "")
+        if local in covered or key in seen:
+            continue
+        seen.add(key)
+        missing.append(item)
+    return missing

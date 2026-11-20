@@ -237,6 +237,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/devices/{device_id}/connectivity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Device Connectivity
+         * @description Every interface with its status and what is attached to it.
+         *
+         *     Neighbours discovered over CDP/LLDP take precedence; interfaces without a
+         *     known neighbour show the most recently learned MAC addresses instead.
+         */
+        get: operations["get_device_connectivity_api_v1_devices__device_id__connectivity_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/topology": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Topology
+         * @description Map nodes and links from PostgreSQL, with live status and utilization.
+         *
+         *     Prometheus being down must not hide the stored map, so metrics degrade to
+         *     null and `metrics_available` reports it.
+         */
+        get: operations["get_topology_api_v1_topology_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/devices/{device_id}/interfaces/summary": {
         parameters: {
             query?: never;
@@ -717,6 +763,195 @@ export interface paths {
         head?: never;
         /** Update Device */
         patch: operations["update_device_api_devices__device_id__patch"];
+        trace?: never;
+    };
+    "/api/discovery/subnets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Subnets */
+        get: operations["list_subnets_api_discovery_subnets_get"];
+        put?: never;
+        /** Create Subnet */
+        post: operations["create_subnet_api_discovery_subnets_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/discovery/subnets/{subnet_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Subnet */
+        delete: operations["delete_subnet_api_discovery_subnets__subnet_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Subnet */
+        patch: operations["update_subnet_api_discovery_subnets__subnet_id__patch"];
+        trace?: never;
+    };
+    "/api/discovery/subnets/{subnet_id}/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Scan Subnet */
+        post: operations["scan_subnet_api_discovery_subnets__subnet_id__scan_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/discovery/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Runs */
+        get: operations["list_runs_api_discovery_runs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/discovery/runs/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Run */
+        get: operations["get_run_api_discovery_runs__run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/discovery/runs/{run_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Run */
+        post: operations["cancel_run_api_discovery_runs__run_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/discovery/candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Candidates */
+        get: operations["list_candidates_api_discovery_candidates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/discovery/candidates/{candidate_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Candidate */
+        get: operations["get_candidate_api_discovery_candidates__candidate_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/discovery/candidates/{candidate_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve Candidate */
+        post: operations["approve_candidate_api_discovery_candidates__candidate_id__approve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/discovery/candidates/{candidate_id}/ignore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ignore Candidate */
+        post: operations["ignore_candidate_api_discovery_candidates__candidate_id__ignore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/discovery/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Summary */
+        get: operations["get_summary_api_discovery_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/audit-log": {
@@ -1762,6 +1997,255 @@ export interface components {
             /** Active */
             active?: boolean | null;
         };
+        /**
+         * DiscoveryCandidateApprove
+         * @description Operator overrides for the reviewed device; identity comes from the scan.
+         */
+        DiscoveryCandidateApprove: {
+            /** Name */
+            name?: string | null;
+            /** Hostname */
+            hostname?: string | null;
+            device_type?: components["schemas"]["DeviceType"] | null;
+            check_type?: components["schemas"]["DeviceCheckType"] | null;
+            collector?: components["schemas"]["CollectorType"] | null;
+            /** Credential Profile Id */
+            credential_profile_id?: number | null;
+            /** Ssh Credential Profile Id */
+            ssh_credential_profile_id?: number | null;
+            /** Profile */
+            profile?: string | null;
+            /** Poll Interval Seconds */
+            poll_interval_seconds?: number | null;
+            /** Tags */
+            tags?: {
+                [key: string]: unknown;
+            };
+            /** Notes */
+            notes?: string | null;
+            /** Note */
+            note?: string | null;
+        };
+        /** DiscoveryCandidateIgnore */
+        DiscoveryCandidateIgnore: {
+            /** Note */
+            note?: string | null;
+        };
+        /** DiscoveryCandidateRead */
+        DiscoveryCandidateRead: {
+            /** Id */
+            id: number;
+            /** Site Id */
+            site_id: number;
+            site: components["schemas"]["SiteRef"];
+            /** Ip Address */
+            ip_address: string;
+            /** Mac */
+            mac: string | null;
+            /** Sys Name */
+            sys_name: string | null;
+            /** Sys Descr */
+            sys_descr: string | null;
+            /** Sys Object Id */
+            sys_object_id: string | null;
+            /** Vendor */
+            vendor: string | null;
+            /** Model */
+            model: string | null;
+            /** Serial Number */
+            serial_number: string | null;
+            /** Os Family */
+            os_family: string | null;
+            /** Os Version */
+            os_version: string | null;
+            /** Device Type */
+            device_type: string | null;
+            /** Detected Profile */
+            detected_profile: string | null;
+            /** Profile Matched */
+            profile_matched: boolean;
+            /** Credential Profile Id */
+            credential_profile_id: number | null;
+            credential_profile: components["schemas"]["CredentialProfileRef"] | null;
+            /** State */
+            state: string;
+            /** Device Id */
+            device_id: number | null;
+            /**
+             * First Seen At
+             * Format: date-time
+             */
+            first_seen_at: string;
+            /**
+             * Last Seen At
+             * Format: date-time
+             */
+            last_seen_at: string;
+            /** Reviewed By */
+            reviewed_by: string | null;
+            /** Reviewed At */
+            reviewed_at: string | null;
+            /** Note */
+            note: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** DiscoveryRunRead */
+        DiscoveryRunRead: {
+            /** Id */
+            id: number;
+            /** Subnet Id */
+            subnet_id: number | null;
+            /** Site Id */
+            site_id: number;
+            /** Cidr */
+            cidr: string;
+            /** Status */
+            status: string;
+            /** Requested By */
+            requested_by: string | null;
+            /** Total Hosts */
+            total_hosts: number;
+            /** Responsive Hosts */
+            responsive_hosts: number;
+            /** Snmp Hosts */
+            snmp_hosts: number;
+            /** Candidate Count */
+            candidate_count: number;
+            /** Error */
+            error: string | null;
+            /** Started At */
+            started_at: string | null;
+            /** Finished At */
+            finished_at: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** DiscoverySubnetCreate */
+        DiscoverySubnetCreate: {
+            /** Site Id */
+            site_id: number;
+            /** Cidr */
+            cidr: string;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Scan Interval Seconds
+             * @default 3600
+             */
+            scan_interval_seconds: number;
+            /**
+             * Ping Rate Pps
+             * @default 50
+             */
+            ping_rate_pps: number;
+            /**
+             * Snmp Rate Pps
+             * @default 10
+             */
+            snmp_rate_pps: number;
+            /**
+             * Ping Timeout Ms
+             * @default 1000
+             */
+            ping_timeout_ms: number;
+            /**
+             * Snmp Timeout Seconds
+             * @default 2
+             */
+            snmp_timeout_seconds: number;
+            /** Credential Profile Ids */
+            credential_profile_ids: number[];
+        };
+        /** DiscoverySubnetCredentialRead */
+        DiscoverySubnetCredentialRead: {
+            /** Credential Profile Id */
+            credential_profile_id: number;
+            /** Priority */
+            priority: number;
+            credential_profile: components["schemas"]["CredentialProfileRef"];
+        };
+        /** DiscoverySubnetRead */
+        DiscoverySubnetRead: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Id */
+            id: number;
+            site: components["schemas"]["SiteRef"];
+            /** Cidr */
+            cidr: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Scan Interval Seconds */
+            scan_interval_seconds: number;
+            /** Ping Rate Pps */
+            ping_rate_pps: number;
+            /** Snmp Rate Pps */
+            snmp_rate_pps: number;
+            /** Ping Timeout Ms */
+            ping_timeout_ms: number;
+            /** Snmp Timeout Seconds */
+            snmp_timeout_seconds: number;
+            /** Created By */
+            created_by: string | null;
+            /** Credentials */
+            credentials: components["schemas"]["DiscoverySubnetCredentialRead"][];
+        };
+        /**
+         * DiscoverySubnetUpdate
+         * @description All fields optional; apply with model_dump(exclude_unset=True).
+         */
+        DiscoverySubnetUpdate: {
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Scan Interval Seconds */
+            scan_interval_seconds?: number | null;
+            /** Ping Rate Pps */
+            ping_rate_pps?: number | null;
+            /** Snmp Rate Pps */
+            snmp_rate_pps?: number | null;
+            /** Ping Timeout Ms */
+            ping_timeout_ms?: number | null;
+            /** Snmp Timeout Seconds */
+            snmp_timeout_seconds?: number | null;
+            /** Credential Profile Ids */
+            credential_profile_ids?: number[] | null;
+        };
+        /** DiscoverySummary */
+        DiscoverySummary: {
+            /** Subnets */
+            subnets: number;
+            /** Pending */
+            pending: number;
+            /** Needs Profile */
+            needs_profile: number;
+            /** Approved */
+            approved: number;
+            /** Ignored */
+            ignored: number;
+            /** Duplicate */
+            duplicate: number;
+            /** Active Runs */
+            active_runs: number;
+            latest_run?: components["schemas"]["DiscoveryRunRead"] | null;
+        };
         /** ErrorResponse */
         ErrorResponse: {
             /** Detail */
@@ -1779,6 +2263,55 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /**
+         * InterfaceAttachmentV1Read
+         * @description What sits on the far side of one local interface.
+         *
+         *     Discovered neighbours win; a learned MAC address is only reported when no
+         *     neighbour is known for that interface.
+         */
+        InterfaceAttachmentV1Read: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "neighbor" | "mac";
+            /** Protocol */
+            protocol?: string | null;
+            /** Remote Name */
+            remote_name?: string | null;
+            /** Remote Interface */
+            remote_interface?: string | null;
+            /** Remote Platform */
+            remote_platform?: string | null;
+            /** Remote Address */
+            remote_address?: string | null;
+            /** Mac */
+            mac?: string | null;
+            /** Vlan Id */
+            vlan_id?: number | null;
+            /** Last Seen At */
+            last_seen_at?: string | null;
+        };
+        /** InterfaceConnectivityV1Read */
+        InterfaceConnectivityV1Read: {
+            /** Interface Id */
+            interface_id: number;
+            /** Name */
+            name: string;
+            /** Description */
+            description: string | null;
+            /** Admin Status */
+            admin_status: number | null;
+            /** Oper Status */
+            oper_status: number | null;
+            /** Speed Bps */
+            speed_bps: number | null;
+            /** Speed Override Bps */
+            speed_override_bps: number | null;
+            /** Attachments */
+            attachments: components["schemas"]["InterfaceAttachmentV1Read"][];
         };
         /** InterfaceMetrics */
         InterfaceMetrics: {
@@ -1949,6 +2482,8 @@ export interface components {
             remote_platform: string | null;
             /** Remote Address */
             remote_address: string | null;
+            /** Remote Mac */
+            remote_mac: string | null;
             /** Capabilities */
             capabilities: string | null;
             /**
@@ -2069,6 +2604,39 @@ export interface components {
         Page_DeviceV1Read_: {
             /** Items */
             items: components["schemas"]["DeviceV1Read"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+        };
+        /** Page[DiscoveryCandidateRead] */
+        Page_DiscoveryCandidateRead_: {
+            /** Items */
+            items: components["schemas"]["DiscoveryCandidateRead"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+        };
+        /** Page[DiscoveryRunRead] */
+        Page_DiscoveryRunRead_: {
+            /** Items */
+            items: components["schemas"]["DiscoveryRunRead"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+        };
+        /** Page[DiscoverySubnetRead] */
+        Page_DiscoverySubnetRead_: {
+            /** Items */
+            items: components["schemas"]["DiscoverySubnetRead"][];
             /** Total */
             total: number;
             /** Limit */
@@ -2363,6 +2931,70 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+        };
+        /** TopologyLinkV1Read */
+        TopologyLinkV1Read: {
+            /** Id */
+            id: number;
+            /**
+             * Source Device Id
+             * Format: uuid
+             */
+            source_device_id: string;
+            /** Source Interface */
+            source_interface: string | null;
+            /** Target Device Id */
+            target_device_id: string | null;
+            /** Target Interface */
+            target_interface: string | null;
+            /** Target Name */
+            target_name: string | null;
+            /** Target Address */
+            target_address: string | null;
+            /** Target Platform */
+            target_platform: string | null;
+            /** Protocol */
+            protocol: string;
+            /** Status */
+            status: string;
+            /** Utilization Percent */
+            utilization_percent: number | null;
+            /**
+             * Last Seen At
+             * Format: date-time
+             */
+            last_seen_at: string;
+        };
+        /** TopologyNodeV1Read */
+        TopologyNodeV1Read: {
+            /**
+             * Device Id
+             * Format: uuid
+             */
+            device_id: string;
+            /** Name */
+            name: string;
+            /** Site */
+            site: string;
+            device_type: components["schemas"]["DeviceType"];
+            /** Up */
+            up: boolean | null;
+            /** Last Seen At */
+            last_seen_at: string | null;
+        };
+        /** TopologyV1Read */
+        TopologyV1Read: {
+            /** Nodes */
+            nodes: components["schemas"]["TopologyNodeV1Read"][];
+            /** Links */
+            links: components["schemas"]["TopologyLinkV1Read"][];
+            /** Metrics Available */
+            metrics_available: boolean;
+            /**
+             * Generated At
+             * Format: date-time
+             */
+            generated_at: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -3191,6 +3823,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_device_connectivity_api_v1_devices__device_id__connectivity_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InterfaceConnectivityV1Read"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_topology_api_v1_topology_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TopologyV1Read"];
                 };
             };
         };
@@ -4480,6 +5163,419 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_subnets_api_discovery_subnets_get: {
+        parameters: {
+            query?: {
+                site_id?: number | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_DiscoverySubnetRead_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_subnet_api_discovery_subnets_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiscoverySubnetCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscoverySubnetRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_subnet_api_discovery_subnets__subnet_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                subnet_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_subnet_api_discovery_subnets__subnet_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                subnet_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiscoverySubnetUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscoverySubnetRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    scan_subnet_api_discovery_subnets__subnet_id__scan_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                subnet_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscoveryRunRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_runs_api_discovery_runs_get: {
+        parameters: {
+            query?: {
+                subnet_id?: number | null;
+                status?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_DiscoveryRunRead_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_run_api_discovery_runs__run_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscoveryRunRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_run_api_discovery_runs__run_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscoveryRunRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_candidates_api_discovery_candidates_get: {
+        parameters: {
+            query?: {
+                state?: string | null;
+                site_id?: number | null;
+                q?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_DiscoveryCandidateRead_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_candidate_api_discovery_candidates__candidate_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                candidate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscoveryCandidateRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_candidate_api_discovery_candidates__candidate_id__approve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                candidate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiscoveryCandidateApprove"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscoveryCandidateRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ignore_candidate_api_discovery_candidates__candidate_id__ignore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                candidate_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiscoveryCandidateIgnore"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscoveryCandidateRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_summary_api_discovery_summary_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscoverySummary"];
                 };
             };
         };

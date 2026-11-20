@@ -1,6 +1,8 @@
 schema_version: 1
 name: cisco-ios
 inherits: generic-snmp
+vendor: Cisco
+os_family: ios
 match:
   sysDescr_regex: "^Cisco IOS Software"
 metrics:
@@ -135,9 +137,15 @@ metrics:
     ok_values: [1, 2, 4]
 flags:
   per_vlan_walk: true
+  vlan_walk_interval_seconds: 300
+  max_vlan_walks: 64
+  routing: true
+  switching: true
 ssh:
   enabled: false
   commands:
     - show version
     - show inventory
+    - show cdp neighbors detail
+    - show lldp neighbors detail
   max_sessions: 1

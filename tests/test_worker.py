@@ -189,6 +189,38 @@ async def test_interface_telemetry_removes_stale_series(session):
     assert list(rows) == []
 
 
+async def test_interface_telemetry_handles_agent_reindexing(session):
+    site = await make_site(session, "RX")
+    device = await make_device(session, site, "telemetry-reindex-test")
+
+    await save_interface_telemetry(
+        session,
+        device,
+        {
+            64: {"name": "wireless_0", "admin": 1, "oper": 2},
+            88: {"name": "wireless_16", "admin": 1, "oper": 2},
+        },
+    )
+    # The Windows SNMP agent renumbers ifIndex values between walks; the same
+    # names must keep their rows instead of colliding on (device, if_index).
+    await save_interface_telemetry(
+        session,
+        device,
+        {
+            64: {"name": "ethernet_32781", "admin": 1, "oper": 1},
+            98: {"name": "wireless_16", "admin": 1, "oper": 2},
+        },
+    )
+
+    rows = await session.scalars(
+        select(NetworkInterface).where(NetworkInterface.device_id == device.id)
+    )
+    assert {(row.if_index, row.name) for row in rows} == {
+        (64, "ethernet_32781"),
+        (88, "wireless_16"),
+    }
+
+
 async def test_routeros_operational_snapshots_are_upserted(session):
     site = await make_site(session, "RS")
     device = await make_device(session, site, "routeros-snapshot-test")

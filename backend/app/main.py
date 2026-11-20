@@ -12,6 +12,7 @@ from app.api.routes import (
     credential_profiles,
     device_groups,
     devices,
+    discovery,
     profile_files,
     sites,
     v1,
@@ -36,6 +37,7 @@ app.include_router(alerts.router)
 app.include_router(device_groups.router, prefix="/api")
 app.include_router(credential_profiles.router, prefix="/api")
 app.include_router(devices.router, prefix="/api")
+app.include_router(discovery.router, prefix="/api")
 app.include_router(audit.router)
 app.include_router(profile_files.router)
 

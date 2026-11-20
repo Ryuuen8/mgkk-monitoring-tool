@@ -42,7 +42,11 @@ MikroTik SNMP reports CPU and memory through its vendor MIB; generic SNMP uses
 HOST-RESOURCES-MIB when the agent implements it and ENTITY-SENSOR-MIB for
 temperature/voltage/fan readings. The Cisco collector adds CISCO-PROCESS-MIB,
 CISCO-MEMORY-POOL-MIB, CISCO-ENVMON-MIB, CDP/LLDP topology, and stack-member
-snapshots. Grafana dashboards are provisioned from
+snapshots. Cisco SSH profiles can also run `show cdp neighbors detail` and
+`show lldp neighbors detail` to supply adjacencies that SNMP missed. The
+topology service combines LLDP/CDP reports into undirected links and adds
+switch-to-host links from the learned MAC table when a MAC belongs to a known
+device; ports with a reported neighbour take precedence over learned MACs. Grafana dashboards are provisioned from
 `deploy/`. The worker has `NET_RAW` for ICMP. On Docker Desktop for Windows,
 additional routing or bridging may be needed for the poller container to reach
 a lab subnet; verify connectivity from inside that container. The API exposes
@@ -74,11 +78,17 @@ In a separate terminal:
 Set-Location frontend
 npm install
 $env:VITE_OIDC_AUTHORITY = "https://auth.mgkk.internal/realms/mgkk"
+$env:VITE_API_PROXY_TARGET = "https://monitor.mgkk.internal"
 npm run dev
 ```
 
-The Vite development server proxies `/api` requests to the API on port 8000.
-Without `VITE_OIDC_AUTHORITY` the UI shows "Login is not configured", so set it
+Or put the same variables in `frontend/.env.local`, which Vite reads for the
+dev server (the file is git-ignored). The Vite development server proxies
+`/api` requests to `VITE_API_PROXY_TARGET`, defaulting to
+`http://localhost:8000` for an API started outside Docker. With the Compose
+stack only Caddy publishes a port, so point the proxy at
+`https://monitor.mgkk.internal` and trust the lab CA. Without
+`VITE_OIDC_AUTHORITY` the UI shows "Login is not configured", so set it
 before starting the server. The default redirect URI is
 `http://localhost:5173/`, which the lab Keycloak client already allows. The
 Docker image gets the same values as build args from the root `.env`.
@@ -224,6 +234,7 @@ IDs.
 | `GET` | `/api/v1/devices/{uuid}/metrics` | Prometheus range data for latency and packet loss |
 | `GET` | `/api/v1/devices/{uuid}/interfaces` | Discovered interfaces and reported/manual speeds |
 | `GET` | `/api/v1/devices/{uuid}/neighbors` | Discovered CDP/LLDP/RouterOS adjacencies stored in PostgreSQL |
+| `GET` | `/api/v1/devices/{uuid}/connectivity` | Per-interface attachment: neighbour when known, otherwise learned MACs |
 | `PATCH` | `/api/v1/devices/{uuid}/interfaces/{interface_id}` | Set or clear an interface speed override |
 | `GET` | `/api/v1/devices/{uuid}/interfaces/metrics` | Batched interface traffic, errors, discards, and utilization |
 | `GET` | `/api/v1/devices/{uuid}/interfaces/{interface_id}/metrics` | One interface's traffic, errors, discards, and utilization |

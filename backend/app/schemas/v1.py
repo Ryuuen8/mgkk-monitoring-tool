@@ -191,6 +191,68 @@ class NeighborV1Read(BaseModel):
     remote_interface: str | None
     remote_platform: str | None
     remote_address: str | None
+    remote_mac: str | None
     capabilities: str | None
     first_seen_at: datetime
     last_seen_at: datetime
+
+
+class InterfaceAttachmentV1Read(BaseModel):
+    """What sits on the far side of one local interface.
+
+    Discovered neighbours win; a learned MAC address is only reported when no
+    neighbour is known for that interface.
+    """
+
+    kind: Literal["neighbor", "mac"]
+    protocol: str | None = None
+    remote_name: str | None = None
+    remote_interface: str | None = None
+    remote_platform: str | None = None
+    remote_address: str | None = None
+    mac: str | None = None
+    vlan_id: int | None = None
+    last_seen_at: datetime | None = None
+
+
+class InterfaceConnectivityV1Read(BaseModel):
+    interface_id: int
+    name: str
+    description: str | None
+    admin_status: int | None
+    oper_status: int | None
+    speed_bps: int | None
+    speed_override_bps: int | None
+    attachments: list[InterfaceAttachmentV1Read]
+
+
+class TopologyNodeV1Read(BaseModel):
+    device_id: UUID
+    name: str
+    site: str
+    device_type: DeviceType
+    up: bool | None
+    last_seen_at: datetime | None
+
+
+class TopologyLinkV1Read(BaseModel):
+    id: int
+    source_device_id: UUID
+    source_interface: str | None
+    target_device_id: UUID | None
+    target_interface: str | None
+    target_name: str | None
+    target_address: str | None
+    target_platform: str | None
+    protocol: str
+    status: str
+    utilization_percent: float | None
+    last_seen_at: datetime
+
+
+class TopologyV1Read(BaseModel):
+    nodes: list[TopologyNodeV1Read]
+    links: list[TopologyLinkV1Read]
+    # False when Prometheus is unreachable; the DB-backed map is still usable.
+    metrics_available: bool
+    generated_at: datetime
