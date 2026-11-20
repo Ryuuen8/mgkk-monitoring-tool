@@ -57,9 +57,10 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-mgkk}:${POSTGRES_PASSWORD:-local-dev-password}@postgres:5432/${POSTGRES_DB:-mgkk}
       REDIS_URL: redis://redis:6379/0
-      WORKER_TICK_SECONDS: ${WORKER_TICK_SECONDS:-5}
       WORKER_METRICS_PORT: ${WORKER_METRICS_PORT:-9101}
-      WORKER_MAX_CONCURRENCY: ${WORKER_MAX_CONCURRENCY:-32}
+      WORKER_MAX_CONCURRENCY: ${WORKER_MAX_CONCURRENCY:-10}
+      WORKER_JOB_TIMEOUT_SECONDS: ${WORKER_JOB_TIMEOUT_SECONDS:-300}
+      POLL_LOCK_TTL_SECONDS: ${POLL_LOCK_TTL_SECONDS:-330}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-${CREDENTIAL_ENCRYPTION_KEY:-}}
       ENCRYPTION_KEY_OLD: ${ENCRYPTION_KEY_OLD:-}
     volumes:
@@ -69,6 +70,36 @@ services:
     networks:
       - internal
       - edge
+    healthcheck:
+      test: ["CMD", "arq", "app.worker.WorkerSettings", "--check"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    stop_grace_period: 60s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  poll-scheduler:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["python", "-m", "app.scheduler"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-mgkk}:${POSTGRES_PASSWORD:-local-dev-password}@postgres:5432/${POSTGRES_DB:-mgkk}
+      REDIS_URL: redis://redis:6379/0
+      SCHEDULER_METRICS_PORT: ${SCHEDULER_METRICS_PORT:-9102}
+      SCHEDULER_TICK_SECONDS: ${SCHEDULER_TICK_SECONDS:-2}
+      DISCOVERY_TICK_SECONDS: ${DISCOVERY_TICK_SECONDS:-30}
+      TOPOLOGY_REFRESH_SECONDS: ${TOPOLOGY_REFRESH_SECONDS:-300}
+    networks:
+      - internal
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -113,6 +144,8 @@ services:
       - internal
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      - ./backups:/backups:ro
+      - ./deploy/backup:/backup-scripts:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mgkk} -d ${POSTGRES_DB:-mgkk}"]
       interval: 5s
@@ -233,7 +266,8 @@ services:
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
-      - --storage.tsdb.retention.time=45d
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION_TIME:-180d}
+      - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-80GB}
     networks:
       - internal
     volumes:
@@ -260,6 +294,7 @@ services:
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-123456789}
       ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-http://api:8000/api/v1/alerts/webhook}
       ALERT_WEBHOOK_TOKEN: ${ALERT_WEBHOOK_TOKEN:?set ALERT_WEBHOOK_TOKEN}
+      HEARTBEAT_WEBHOOK_URL: ${HEARTBEAT_WEBHOOK_URL:?set HEARTBEAT_WEBHOOK_URL to an external dead-man's-switch webhook}
     networks:
       - internal
       - egress
@@ -269,6 +304,27 @@ services:
       - alertmanager-data:/alertmanager
     depends_on:
       api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  postgres-backup:
+    image: postgres:17-alpine
+    entrypoint: ["/bin/sh", "/scripts/postgres-backup-loop.sh"]
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGUSER: ${POSTGRES_USER:-mgkk}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-local-dev-password}
+      PGDATABASE: ${POSTGRES_DB:-mgkk}
+      BACKUP_INTERVAL_SECONDS: ${POSTGRES_BACKUP_INTERVAL_SECONDS:-86400}
+      BACKUP_RETENTION_DAYS: ${POSTGRES_BACKUP_RETENTION_DAYS:-14}
+    volumes:
+      - ./deploy/backup:/scripts:ro
+      - ./backups:/backups
+    networks:
+      - internal
+    depends_on:
+      postgres:
         condition: service_healthy
     restart: unless-stopped
 

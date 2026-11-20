@@ -8,5 +8,6 @@ __pycache__/
 .env.local
 .env.lab
 .lab/
+/backups/
 frontend/node_modules/
 frontend/dist/

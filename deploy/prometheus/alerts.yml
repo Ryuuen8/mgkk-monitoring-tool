@@ -1,4 +1,43 @@
 groups:
+  - name: mgkk-operations
+    rules:
+      - alert: PollerWorkerNotReporting
+        expr: |
+          (time() - poller_worker_heartbeat_timestamp_seconds > 30)
+          or absent(poller_worker_heartbeat_timestamp_seconds)
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "A poller worker stopped reporting"
+          description: "No fresh worker heartbeat has reached Prometheus for 30 seconds."
+
+      - alert: PollerWorkerScrapeFailed
+        expr: up{job="poller-worker"} == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "A poller worker cannot be scraped"
+          description: "Prometheus failed to scrape a discovered poller worker."
+
+      - alert: PollSchedulerNotReporting
+        expr: (time() - poller_scheduler_heartbeat_timestamp_seconds > 15) or absent(poller_scheduler_heartbeat_timestamp_seconds)
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Poll scheduler stopped reporting"
+          description: "No recent scheduler tick heartbeat has reached Prometheus."
+
+      - alert: Watchdog
+        expr: vector(1)
+        labels:
+          severity: none
+        annotations:
+          summary: "Alertmanager heartbeat"
+          description: "This alert should always be firing and delivered to the external heartbeat service."
+
   - name: mgkk-reachability
     rules:
       - alert: DeviceDown

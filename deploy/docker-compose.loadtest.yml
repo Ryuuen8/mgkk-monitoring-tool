@@ -1,0 +1,8 @@
+services:
+  snmpsim-load:
+    build:
+      context: .
+      dockerfile: deploy/lab/snmpsim/Dockerfile
+    networks:
+      - edge
+    restart: unless-stopped

@@ -14,12 +14,18 @@ import math
 import os
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
+from uuid import uuid4
 
+from arq import cron
+from arq.connections import RedisSettings
+from arq.worker import run_worker
 from dotenv import load_dotenv
 from prometheus_client import Gauge, start_http_server
+from redis.asyncio import Redis
 from sqlalchemy import Select, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
@@ -65,6 +71,15 @@ from app.models import (
     VlanPort,
 )
 from app.models.credentials import SnmpAuthProtocol, SnmpPrivacyProtocol
+from app.poll_metrics import (
+    POLL_DURATION,
+    POLL_JOB_FAILURES,
+    POLL_MISSED,
+    POLL_SCHEDULE_LAG,
+    POLLS,
+    WORKER_ACTIVE,
+    WORKER_HEARTBEAT,
+)
 from app.profiles import (
     ProfileError,
     ResolvedProfile,
@@ -72,6 +87,7 @@ from app.profiles import (
     load_profiles,
     profile_signature,
 )
+from app.scheduling import is_late, release_key, release_lock, try_lock
 from app.services import events
 from app.services.credentials import decrypt_secret
 from app.services.discovery import (
@@ -108,6 +124,7 @@ _LAYER2_VLAN_CACHE: dict[
     int,
     tuple[float, list[tuple[list[MacData], BridgeData | None, list[StpPortData]]]],
 ] = {}
+_VLAN_WALK_REDIS: Redis | None = None
 
 # Labels stay low-cardinality: name, site code, and the stable device UUID.
 # `device` remains for dashboards; `device_id` keeps history stable on rename.
@@ -852,6 +869,22 @@ async def _vlan_walk_results(
     cached = _LAYER2_VLAN_CACHE.get(device.id)
     if cached is not None and moment - cached[0] < interval:
         return cached[1]
+    global _VLAN_WALK_REDIS
+    if _VLAN_WALK_REDIS is None:
+        _VLAN_WALK_REDIS = Redis.from_url(
+            os.getenv("REDIS_URL", "redis://localhost:6379/0"),
+            decode_responses=True,
+        )
+    allowed = await _VLAN_WALK_REDIS.set(
+        f"polls:vlan-walk:{device.id}",
+        str(moment),
+        nx=True,
+        ex=max(1, int(interval)),
+    )
+    if not allowed:
+        # Worker replicas share this Redis guard. If another worker performed
+        # the walk, skip this cycle instead of hammering the switch again.
+        return []
     limit = int(profile.scalar_flag("max_vlan_walks", LAYER2_MAX_VLAN_WALKS))
     wanted = sorted(
         {vlan.vlan_id for vlan in vlans if vlan.status == "active"}
@@ -1525,9 +1558,9 @@ async def poll_due_devices(
 
 def _poll_concurrency() -> int:
     try:
-        value = int(os.getenv("WORKER_MAX_CONCURRENCY", "32"))
+        value = int(os.getenv("WORKER_MAX_CONCURRENCY", "10"))
     except ValueError:
-        return 32
+        return 10
     return max(1, value)
 
 
@@ -1666,6 +1699,169 @@ async def run_poller(
         await asyncio.sleep(tick)
 
 
+def _poll_lock_ttl() -> int:
+    """Lock lifetime: longer than the job timeout so an overlap cannot happen."""
+    try:
+        return max(30, int(os.getenv("POLL_LOCK_TTL_SECONDS", "330")))
+    except ValueError:
+        return 330
+
+
+async def poll_device_job(
+    ctx: dict[str, Any], device_id: int, due_at: float, interval: int
+) -> None:
+    """Poll one device. Every device is its own job, so it only delays itself."""
+    started = time.time()
+    profile = "unknown"
+    collector = "unknown"
+    redis = ctx["redis"]
+    token = str(ctx.get("job_id") or f"{device_id}:{due_at}")
+
+    try:
+        async with SessionLocal() as session:
+            device = await session.scalar(
+                _poll_target_query().where(Device.id == device_id)
+            )
+            if device is None:
+                return
+            profile = _device_profile(device).name
+            collector = str(getattr(device.collector, "value", device.collector))
+
+            POLL_SCHEDULE_LAG.labels(profile=profile).observe(
+                max(0.0, started - float(due_at))
+            )
+            if is_late(float(due_at), started, int(interval)):
+                POLL_MISSED.labels(profile=profile, reason="late").inc()
+
+            if not await try_lock(
+                redis, device_id, token, ttl_seconds=_poll_lock_ttl()
+            ):
+                # A previous poll for this device is still running.
+                POLL_MISSED.labels(profile=profile, reason="lock").inc()
+                return
+
+            WORKER_ACTIVE.inc()
+            try:
+                with POLL_DURATION.labels(
+                    profile=profile, collector=collector
+                ).time():
+                    await poll_device(session, device, icmp_ping)
+                POLLS.labels(
+                    profile=profile, collector=collector, result="ok"
+                ).inc()
+            except Exception:
+                await session.rollback()
+                POLLS.labels(
+                    profile=profile, collector=collector, result="error"
+                ).inc()
+                POLL_JOB_FAILURES.labels(function="poll").inc()
+                logger.exception("Poll job failed for device id %s", device_id)
+            finally:
+                WORKER_ACTIVE.dec()
+                await release_lock(redis, device_id, token)
+    except Exception:
+        POLLS.labels(
+            profile=profile, collector=collector, result="error"
+        ).inc()
+        POLL_JOB_FAILURES.labels(function="poll").inc()
+        logger.exception("Poll job crashed for device id %s", device_id)
+
+
+async def discovery_job(ctx: dict[str, Any]) -> None:
+    """Run at most one discovery sweep at a time across all workers."""
+    redis = ctx["redis"]
+    token = uuid4().hex
+    if not await redis.set("discovery:run-lock", token, nx=True, ex=3600):
+        return
+    try:
+        await enqueue_due_runs(SessionLocal)
+        run_id = await claim_next_run(SessionLocal)
+        if run_id is not None:
+            logger.info("Starting discovery run %s", run_id)
+            await execute_run(SessionLocal, run_id)
+    finally:
+        await release_key(redis, "discovery:run-lock", token)
+
+
+async def topology_job(ctx: dict[str, Any]) -> None:
+    _, stale = _topology_settings()
+    result = await refresh_topology(
+        SessionLocal, stale_after_seconds=stale
+    )
+    logger.info(
+        "Topology refresh: %d link(s), %d active, %d unresolved, %d stale",
+        result.links,
+        result.active,
+        result.unresolved,
+        result.stale,
+    )
+
+
+async def reload_profiles_job(ctx: dict[str, Any]) -> None:
+    signature = profile_signature()
+    if signature == ctx.get("profile_signature"):
+        return
+    try:
+        load_profiles()
+    except ProfileError:
+        logger.exception("Profile reload failed; keeping the previous registry")
+        return
+    ctx["profile_signature"] = signature
+    logger.info("Reloaded device profiles after file change")
+
+
+async def _heartbeat_loop() -> None:
+    while True:
+        WORKER_HEARTBEAT.set(time.time())
+        await asyncio.sleep(5.0)
+
+
+async def worker_startup(ctx: dict[Any, Any]) -> None:
+    load_profiles()
+    ctx["profile_signature"] = profile_signature()
+    ctx["heartbeat_task"] = asyncio.create_task(_heartbeat_loop())
+    WORKER_HEARTBEAT.set(time.time())
+    try:
+        recovered = await recover_interrupted_runs(SessionLocal)
+    except Exception:
+        logger.exception("Discovery recovery failed")
+    else:
+        if recovered:
+            logger.warning(
+                "Marked %d interrupted discovery run(s) as failed", recovered
+            )
+
+
+async def worker_shutdown(ctx: dict[Any, Any]) -> None:
+    task = ctx.get("heartbeat_task")
+    if task is not None:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+    if _VLAN_WALK_REDIS is not None:
+        await _VLAN_WALK_REDIS.aclose()
+
+
+class WorkerSettings:
+    """arq worker settings; scale with ``docker compose up --scale``."""
+
+    functions = [poll_device_job, discovery_job, topology_job]  # noqa: RUF012
+    cron_jobs = [  # noqa: RUF012
+        cron(reload_profiles_job, minute=set(range(60)))
+    ]
+    redis_settings = RedisSettings.from_dsn(
+        os.getenv("REDIS_URL", "redis://localhost:6379/0")
+    )
+    max_jobs = _poll_concurrency()
+    job_timeout = int(os.getenv("WORKER_JOB_TIMEOUT_SECONDS", "300"))
+    job_completion_wait = 30
+    max_tries = 1
+    keep_result = 0
+    health_check_interval = 30
+    on_startup = worker_startup
+    on_shutdown = worker_shutdown
+
+
 def main() -> None:
     try:
         load_profiles()
@@ -1674,7 +1870,7 @@ def main() -> None:
     port = int(os.getenv("WORKER_METRICS_PORT", "9101"))
     start_http_server(port)
     logger.info("Worker metrics listening on :%d", port)
-    asyncio.run(run_poller())
+    run_worker(cast(Any, WorkerSettings))
 
 
 if __name__ == "__main__":

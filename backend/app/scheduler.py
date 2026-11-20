@@ -17,9 +17,11 @@ from typing import Any, Protocol
 from arq import create_pool
 from arq.connections import ArqRedis, RedisSettings
 from dotenv import load_dotenv
+from prometheus_client import start_http_server
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.session import SessionLocal
+from app.scheduler_metrics import QUEUE_DEPTH, SCHEDULER_HEARTBEAT
 from app.scheduling import (
     reconcile_schedule,
     schedule_next,
@@ -97,7 +99,12 @@ class PollScheduler:
             now=moment,
         )
         for name in system:
-            await self.pool.enqueue_job(f"{name}_job", _job_id=f"{name}:{int(moment)}")
+            timeout = 3600 if name == "discovery" else 600
+            await self.pool.enqueue_job(
+                f"{name}_job", _job_id=f"{name}:{int(moment)}", _job_timeout=timeout
+            )
+        QUEUE_DEPTH.labels("arq").set(await self.pool.zcard("arq:queue"))
+        SCHEDULER_HEARTBEAT.set(moment)
         return enqueued
 
 
@@ -152,6 +159,9 @@ def main() -> None:
         level=os.getenv("LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s %(levelname)s %(message)s",
     )
+    metrics_port = int(os.getenv("SCHEDULER_METRICS_PORT", "9102"))
+    start_http_server(metrics_port)
+    logger.info("Scheduler metrics listening on :%d", metrics_port)
     asyncio.run(run_scheduler())
 
 

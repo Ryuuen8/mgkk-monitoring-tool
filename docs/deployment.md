@@ -3,7 +3,8 @@
 The stack is designed for an on-prem Linux VM on a management VLAN, reached by
 the NOC team directly or through a VPN. Only Caddy publishes host ports.
 PostgreSQL, Redis, Prometheus, Alertmanager, Keycloak, Grafana, the API, the
-poller, and the syslog receiver stay on Docker's internal network.
+poll scheduler, the poller workers, and the syslog receiver stay on Docker's
+internal network.
 
 ## Network layout
 
@@ -17,7 +18,7 @@ NOC workstation / VPN
    [ frontend, API, Keycloak, Grafana, Prometheus, Alertmanager ]
         |  mgkk-internal (internal: true)
         v
-   [ PostgreSQL, Redis, poller worker, syslog ]
+   [ PostgreSQL, Redis, poll scheduler, poller workers, syslog ]
 ```
 
 - `edge`: Caddy, frontend, API, Keycloak, Grafana, Prometheus.
@@ -26,7 +27,7 @@ NOC workstation / VPN
   unless another attached network provides it.
 - `egress`: only Alertmanager joins this bridge for outbound SMTP and Telegram;
   it is not attached to `edge`, so Caddy cannot reach it.
-- The worker and syslog receiver join `edge` only when they need outbound
+- The workers and syslog receiver join `edge` only when they need outbound
   access; they never publish ports. The lab override publishes syslog on
   loopback for local testing.
 - The bridges use pinned subnets (`EDGE_SUBNET`, `INTERNAL_SUBNET`,
@@ -46,9 +47,35 @@ NOC workstation / VPN
 | NOC subnet / VPN pool | any internal service port | — | Must be blocked |
 
 Do not publish 3000 (Grafana), 8000 (API), 9090 (Prometheus), 9093
-(Alertmanager), 8080 (Keycloak), 5432 (PostgreSQL), 6379 (Redis), or 9101
-(worker metrics). Reach them only through Caddy URL paths or an SSH tunnel for
-administration.
+(Alertmanager), 8080 (Keycloak), 5432 (PostgreSQL), 6379 (Redis), 9101
+(worker metrics), or 9102 (scheduler metrics). Reach them only through Caddy
+URL paths or an SSH tunnel for administration.
+
+## Poll scheduler and workers
+
+`poll-scheduler` reads the active device schedule from PostgreSQL, keeps due
+times in a Redis sorted set, and enqueues one arq job per due device. Jobs are
+ordered by due time, each device has a single-flight lock, and a slow poll only
+occupies its own worker slot. The lock TTL (`POLL_LOCK_TTL_SECONDS`) must stay
+above the job timeout (`WORKER_JOB_TIMEOUT_SECONDS`).
+
+Scale the workers horizontally; Docker DNS exposes every replica to
+Prometheus:
+
+```bash
+docker compose up -d --scale poller-worker=2
+docker compose ps poller-worker
+docker compose logs -f poll-scheduler
+```
+
+Each worker runs `WORKER_MAX_CONCURRENCY` jobs (10 by default). Keep the total
+capacity comfortably above `devices / poll_interval`; check the queue and lag
+metrics after a change:
+
+```bash
+docker compose exec -T poller-worker python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:9101/metrics').read().decode())" | grep -E 'poller_worker|poll_duration'
+docker compose exec -T poll-scheduler python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:9102/metrics').read().decode())" | grep -E 'poller_queue_depth|poller_scheduler'
+```
 
 ## Host setup
 

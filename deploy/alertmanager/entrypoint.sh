@@ -11,7 +11,7 @@ for name in \
     SMTP_SMARTHOST SMTP_USERNAME SMTP_PASSWORD SMTP_REQUIRE_TLS \
     ALERT_EMAIL_FROM ALERT_EMAIL_TO \
     TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID ALERT_WEBHOOK_URL \
-    ALERT_WEBHOOK_TOKEN
+    ALERT_WEBHOOK_TOKEN HEARTBEAT_WEBHOOK_URL
 do
     value=$(printenv "$name" || true)
     escaped=$(printf '%s' "$value" | sed -e 's/[\\&|]/\\&/g')

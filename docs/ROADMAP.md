@@ -238,15 +238,15 @@ Phase 5 finds devices for you and shows how they connect. It also reads routing 
 
 Phase 6 keeps polls on schedule as the network grows and helps the tool survive failures.
 
-- [ ] Polling moved to a job queue (arq or Celery) with several workers
-- [ ] Load test with simulated SNMP devices (snmpsim) at your target device count
-- [ ] Poll duration and missed polls tracked as metrics
-- [ ] Long-term storage through longer Prometheus retention or VictoriaMetrics
-- [ ] Automated PostgreSQL backups, plus a tested restore
-- [ ] Alert when a poller worker stops reporting
-- [ ] Always-firing heartbeat alert to an outside service, which warns you if it ever stops arriving
-- [ ] Bandwidth history: recording rules for hourly and daily averages and peaks, so month-long graphs and 95th-percentile figures stay fast
-- [ ] **(Cisco)** Limit concurrent SSH sessions per device (VTY lines are scarce), reuse connections, and rate-limit per-VLAN SNMP walks so large switches aren't overloaded
+- [x] Polling moved to a job queue (arq or Celery) with several workers
+- [x] Load test with simulated SNMP devices (snmpsim) at your target device count
+- [x] Poll duration and missed polls tracked as metrics
+- [x] Long-term storage through longer Prometheus retention or VictoriaMetrics
+- [x] Automated PostgreSQL backups, plus a tested restore
+- [x] Alert when a poller worker stops reporting
+- [x] Always-firing heartbeat alert to an outside service, which warns you if it ever stops arriving
+- [x] Bandwidth history: recording rules for hourly and daily averages and peaks, so month-long graphs and 95th-percentile figures stay fast
+- [x] **(Cisco)** Limit concurrent SSH sessions per device (VTY lines are scarce), reuse connections, and rate-limit per-VLAN SNMP walks so large switches aren't overloaded
 
 **Done when:** a load test at your target scale keeps polls on schedule, and you have restored the system from a backup.
 

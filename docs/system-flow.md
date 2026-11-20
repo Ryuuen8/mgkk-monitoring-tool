@@ -16,10 +16,12 @@ flowchart LR
     UI[React + TypeScript UI]
     API[FastAPI API]
     DB[(PostgreSQL inventory)]
-    Worker[Device poller worker]
+    Scheduler[Poll scheduler]
+    Queue[(Redis job queue)]
+    Worker[arq poller workers]
     Targets[Lab devices\nMikroTik CHR / SNMP devices]
     Syslog[Syslog receiver]
-    Redis[(Redis Pub/Sub)]
+    Redis[(Redis: jobs + Pub/Sub)]
     Prom[Prometheus]
     AM[Alertmanager]
     Ops[Email / Slack]
@@ -29,6 +31,9 @@ flowchart LR
     UI -->|REST /api| API
     UI <-->|/api/v1/ws/events| Redis
     API -->|inventory, profiles, alert history| DB
+    Scheduler -->|active schedule| DB
+    Scheduler -->|due poll jobs| Queue
+    Queue -->|one job per device| Worker
     Worker -->|device list and profiles| DB
     Worker -->|ICMP / SNMPv2c and v3 / RouterOS REST or binary API| Targets
     Worker -->|status, interface counters, rates, resources| Prom
@@ -67,9 +72,10 @@ Compose network.
    support SHA/SHA-256 authentication and optional AES-128 privacy. All secrets
    are encrypted using the configured `ENCRYPTION_KEY`; profile responses never
    return them.
-4. **Discover poll work.** Every worker tick, the poller reads active devices
-   and their check profiles from PostgreSQL. Each device is checked when its
-   own poll interval has elapsed.
+4. **Discover poll work.** The scheduler reads active devices and their check
+   profiles from PostgreSQL, keeps due times in a Redis sorted set, and
+   enqueues one arq job per due device. Workers claim jobs independently, so a
+   slow device only delays itself; a per-device lock stops overlapping polls.
 5. **Check the device.**
    - **Ping:** `icmplib` sends three ICMP echo requests, each with a 2-second
      timeout. The worker container is granted `NET_RAW`.
@@ -100,8 +106,10 @@ Compose network.
    Prometheus `rate()` is used for traffic and error charts. Interface metrics
    have only `device`, `interface`, and `site` labels. Link utilization is
    computed from the observed traffic delta and discovered or operator-overridden
-   `ifHighSpeed`. The worker also updates last-seen and system/interface
-   snapshots in PostgreSQL.
+   `ifHighSpeed`. Each job also records `poll_duration_seconds`,
+   `poll_schedule_lag_seconds`, `polls_total`, and `poll_missed_total` with
+   profile and collector labels only. The worker also updates last-seen and
+   system/interface snapshots in PostgreSQL.
 8. **Display status and history.** Prometheus scrapes the API and worker.
    The UI gets inventory from FastAPI and the latest per-device check status
    from `/api/v1/devices/status` (the legacy `/api/devices/status` remains
@@ -116,12 +124,13 @@ Compose network.
 | React + TypeScript | Inventory, profile management, interface charts, live status badges, alert center, maintenance windows, and syslog feed |
 | FastAPI | Validates inventory/profile/interface/alert requests and queries Prometheus |
 | PostgreSQL | Stores inventory, encrypted credentials, snapshots, topology, alert history, maintenance windows, and critical syslog events |
+| Poll scheduler | Reads the device schedule, keeps due times in Redis, and enqueues one arq job per due device |
 | Poller worker | Runs checks, polls telemetry, persists snapshots/topology, exports metrics, and publishes state transitions |
 | Syslog receiver | Listens on UDP/TCP 5514, matches devices by management IP, stores critical events, and publishes live syslog events |
-| Prometheus | Scrapes API/worker metrics, evaluates alert rules, and retains time-series data |
+| Prometheus | Scrapes API/worker/scheduler metrics, evaluates alert rules, and retains time-series data |
 | Alertmanager | Groups, inhibits, and routes alerts; manages silences; forwards events to the API webhook |
 | Grafana | Included in Compose for dashboards using Prometheus as a data source |
-| Redis | Pub/Sub bus that fans live events out to the authenticated WebSocket endpoint |
+| Redis | Job queue for polls plus the Pub/Sub bus behind the authenticated WebSocket endpoint |
 
 ## Data and metric flow
 

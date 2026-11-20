@@ -32,10 +32,12 @@ docker compose up --build
 `postgres:5432`; host tools (Alembic, pytest, a local `uvicorn`) use
 `DATABASE_URL`, which points at `localhost:$POSTGRES_PORT` (5433 by default).
 
-The Compose stack includes the FastAPI API, a device poller worker, a syslog
-receiver, PostgreSQL, Redis, Prometheus, Alertmanager, and Grafana. A one-shot
-`migrate` service applies the Alembic schema before the API and worker start.
-The poller can check devices using
+The Compose stack includes the FastAPI API, a poll scheduler, an arq worker
+pool, a syslog receiver, PostgreSQL, Redis, Prometheus, Alertmanager, and
+Grafana. A one-shot `migrate` service applies the Alembic schema before the API
+and workers start. The scheduler writes one arq job per due device, so a slow
+device only delays itself; add workers with
+`docker compose up -d --scale poller-worker=2`. The poller can check devices using
 ICMP, SNMPv2c/v3, the MikroTik RouterOS REST or binary API, or Cisco IOS-XE
 RESTCONF. SNMP and RouterOS API checks collect system/interface telemetry.
 MikroTik SNMP reports CPU and memory through its vendor MIB; generic SNMP uses
@@ -50,7 +52,8 @@ device; ports with a reported neighbour take precedence over learned MACs. Grafa
 `deploy/`. The worker has `NET_RAW` for ICMP. On Docker Desktop for Windows,
 additional routing or bridging may be needed for the poller container to reach
 a lab subnet; verify connectivity from inside that container. The API exposes
-`/health` and `/metrics`.
+`/health` and `/metrics`; each worker exposes `/metrics` on 9101 and the
+scheduler on 9102.
 
 Keycloak runs in the stack with a version-controlled realm and optional AD/LDAP
 federation; see [Keycloak and AD sign-in](./deploy/keycloak/README.md). All API
@@ -259,7 +262,7 @@ cannot roll back a change that already succeeded.
 `profiles/` is mounted into the API and worker. Admins can edit it in the
 Profiles tab; every save is validated as a full set before writing and rejected
 without changing the file. Secret-like keys are rejected. The API reloads at
-once and the worker reloads on its next tick.
+once and the workers reload within a minute.
 
 | Method | Path | Description |
 |---|---|---|

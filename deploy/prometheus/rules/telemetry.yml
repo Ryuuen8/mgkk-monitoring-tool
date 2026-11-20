@@ -18,3 +18,35 @@ groups:
         expr: |
           (interface_out_bits_per_second / interface_speed_bps)
           and on (device, interface, site) (interface_speed_bps > 0)
+
+  - name: mgkk-bandwidth-hourly
+    interval: 1h
+    rules:
+      - record: interface_in_bits_per_second:hourly_avg
+        expr: avg_over_time(interface_in_bits_per_second[1h])
+      - record: interface_out_bits_per_second:hourly_avg
+        expr: avg_over_time(interface_out_bits_per_second[1h])
+      - record: interface_in_bits_per_second:hourly_peak
+        expr: max_over_time(interface_in_bits_per_second[1h])
+      - record: interface_out_bits_per_second:hourly_peak
+        expr: max_over_time(interface_out_bits_per_second[1h])
+      - record: interface_in_bits_per_second:hourly_p95
+        expr: quantile_over_time(0.95, interface_in_bits_per_second[1h])
+      - record: interface_out_bits_per_second:hourly_p95
+        expr: quantile_over_time(0.95, interface_out_bits_per_second[1h])
+
+  - name: mgkk-bandwidth-daily
+    interval: 1d
+    rules:
+      - record: interface_in_bits_per_second:daily_avg
+        expr: avg_over_time(interface_in_bits_per_second[1d])
+      - record: interface_out_bits_per_second:daily_avg
+        expr: avg_over_time(interface_out_bits_per_second[1d])
+      - record: interface_in_bits_per_second:daily_peak
+        expr: max_over_time(interface_in_bits_per_second[1d])
+      - record: interface_out_bits_per_second:daily_peak
+        expr: max_over_time(interface_out_bits_per_second[1d])
+      - record: interface_in_bits_per_second:daily_p95
+        expr: quantile_over_time(0.95, interface_in_bits_per_second[1d])
+      - record: interface_out_bits_per_second:daily_p95
+        expr: quantile_over_time(0.95, interface_out_bits_per_second[1d])

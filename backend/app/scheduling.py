@@ -134,8 +134,13 @@ async def try_lock(
     )
 
 
+async def release_key(redis: Redis, key: str, token: str) -> None:
+    """Delete a named lock only when this worker still owns it."""
+    await cast(
+        Awaitable[object], redis.eval(_RELEASE_LOCK, 1, key, token)
+    )
+
+
 async def release_lock(redis: Redis, device_id: int, token: str) -> None:
     """Delete the lock only when this worker still owns it."""
-    await cast(Awaitable[object], redis.eval(
-        _RELEASE_LOCK, 1, f"{LOCK_PREFIX}{device_id}", token
-    ))
+    await release_key(redis, f"{LOCK_PREFIX}{device_id}", token)
