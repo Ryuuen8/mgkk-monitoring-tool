@@ -388,3 +388,37 @@ tests:
             exp_annotations:
               summary: sw1 reported a spanning-tree topology change
               description: The spanning-tree topology-change counter changed during the last 10 minutes.
+
+  - name: host-cpu-temperature
+    interval: 1m
+    input_series:
+      - series: 'host_cpu_temperature_celsius{instance="host.docker.internal:9877",hardware="AMD Ryzen 5 3600",sensor="CPU Package"}'
+        values: "70x6 90x10"
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: HostCPUTemperatureHigh
+        exp_alerts:
+          - exp_labels:
+              instance: host.docker.internal:9877
+              hardware: AMD Ryzen 5 3600
+              sensor: CPU Package
+              severity: warning
+            exp_annotations:
+              summary: Host CPU temperature is high
+              description: AMD Ryzen 5 3600 / CPU Package has been above 85 C for 5 minutes on host.docker.internal:9877.
+
+  - name: host-sensor-reader
+    interval: 1m
+    input_series:
+      - series: 'host_hardware_reader_ok{instance="host.docker.internal:9877"}'
+        values: "0x10"
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: HostHardwareSensorsUnreadable
+        exp_alerts:
+          - exp_labels:
+              instance: host.docker.internal:9877
+              severity: warning
+            exp_annotations:
+              summary: Host hardware sensors cannot be read
+              description: The host temperature exporter cannot read LibreHardwareMonitor on host.docker.internal:9877; check that LibreHardwareMonitor runs as administrator.

@@ -21,12 +21,15 @@ NOC workstation / VPN
    [ PostgreSQL, Redis, poll scheduler, poller workers, syslog ]
 ```
 
-- `edge`: Caddy, frontend, API, Keycloak, Grafana, Prometheus.
+- `edge`: Caddy, frontend, API, Keycloak, Grafana.
 - `internal`: every service, including PostgreSQL and Redis; marked
   `internal: true`, so containers there have no route to the host or internet
   unless another attached network provides it.
 - `egress`: only Alertmanager joins this bridge for outbound SMTP and Telegram;
   it is not attached to `edge`, so Caddy cannot reach it.
+- `hostmetrics`: only Prometheus joins this bridge, so it can scrape the
+  optional Windows host temperature exporter. No service publishes a host
+  port; see [Host CPU temperature](./host-metrics.md).
 - The workers and syslog receiver join `edge` only when they need outbound
   access; they never publish ports. The lab override publishes syslog on
   loopback for local testing.

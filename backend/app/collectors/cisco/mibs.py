@@ -89,7 +89,9 @@ STACKWISE_STATE_NAMES = {
     11: "removed",
 }
 
-# CDP capability bit map (cdpCacheCapabilities).
+# CISCO-POWER-ETHERNET-EXT-MIB / POWER-ETHERNET-MIB PoE.
+POE_CONSUMED_WATTS = "1.3.6.1.4.1.9.9.402.1.2.1.9"  # cpeExtPsePortPowerConsumption
+POE_AVAILABLE_WATTS = "1.3.6.1.4.1.9.9.402.1.2.1.10"  # cpeExtPsePortPowerAvailable
 CDP_CAPABILITIES = (
     "router",
     "transparentBridge",

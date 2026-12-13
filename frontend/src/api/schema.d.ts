@@ -184,6 +184,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/devices/{device_id}/host-metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Device Host Metrics
+         * @description Return LibreHardwareMonitor readings when this device is the host.
+         *
+         *     The host exporter publishes ``host_info{hostname,ip}``. A device is treated
+         *     as the host only when one of those addresses or its hostname matches, so
+         *     the panel stays empty for unrelated network gear. Prometheus outages are
+         *     not errors here: the device page simply keeps its SNMP-only view.
+         */
+        get: operations["get_device_host_metrics_api_v1_devices__device_id__host_metrics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/devices/{device_id}": {
         parameters: {
             query?: never;
@@ -360,6 +385,46 @@ export interface paths {
         };
         /** Get Device Metrics */
         get: operations["get_device_metrics_api_v1_devices__device_id__metrics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}/metrics/{metric_key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Device Metric
+         * @description Generic endpoint for a single device metric time series.
+         */
+        get: operations["get_device_metric_api_v1_devices__device_id__metrics__metric_key__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{device_id}/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Device Health
+         * @description CPU, memory and temperature history from the SNMP health gauges.
+         */
+        get: operations["get_device_health_api_v1_devices__device_id__health_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1547,6 +1612,86 @@ export interface components {
              */
             updated_at: string;
         };
+        /** DeviceHealthSeries */
+        DeviceHealthSeries: {
+            /**
+             * Device Id
+             * Format: uuid
+             */
+            device_id: string;
+            /** Range Seconds */
+            range_seconds: number;
+            /** Step Seconds */
+            step_seconds: number;
+            /** Cpu Usage Percent */
+            cpu_usage_percent: components["schemas"]["MetricPoint"][];
+            /** Memory Utilization Percent */
+            memory_utilization_percent: components["schemas"]["MetricPoint"][];
+            /** Temperature Celsius */
+            temperature_celsius: components["schemas"]["MetricPoint"][];
+        };
+        /**
+         * DeviceHostMetrics
+         * @description LibreHardwareMonitor readings for a device that is also this host.
+         */
+        DeviceHostMetrics: {
+            /** Available */
+            available: boolean;
+            /** Hostname */
+            hostname?: string | null;
+            /** Cpu Temperature Celsius */
+            cpu_temperature_celsius?: number | null;
+            /** Cpu Hardware */
+            cpu_hardware?: string | null;
+            /** Cpu Sensor */
+            cpu_sensor?: string | null;
+            /** Reader Ok */
+            reader_ok?: boolean | null;
+            /** Last Read At */
+            last_read_at?: string | null;
+            /** Sensors */
+            sensors?: components["schemas"]["DeviceHostSensor"][];
+            /** Range Seconds */
+            range_seconds?: number | null;
+            /** Step Seconds */
+            step_seconds?: number | null;
+            /** Cpu History */
+            cpu_history?: components["schemas"]["MetricPoint"][];
+        };
+        /** DeviceHostSensor */
+        DeviceHostSensor: {
+            /** Hardware */
+            hardware: string;
+            /** Sensor */
+            sensor: string;
+            /** Value Celsius */
+            value_celsius: number;
+        };
+        /**
+         * DeviceMetricResponse
+         * @description Generic response for a single device metric.
+         */
+        DeviceMetricResponse: {
+            /** Metric Key */
+            metric_key: string;
+            /** Unit */
+            unit: string;
+            /** Step Seconds */
+            step_seconds: number;
+            /** Range Seconds */
+            range_seconds: number;
+            /** Current */
+            current: number | null;
+            /** Points */
+            points: components["schemas"]["MetricPoint"][];
+            /** Observed At */
+            observed_at?: string | null;
+            /**
+             * Stale
+             * @default false
+             */
+            stale: boolean;
+        };
         /** DeviceMetricSeries */
         DeviceMetricSeries: {
             /**
@@ -2464,7 +2609,7 @@ export interface components {
             /** T */
             t: number;
             /** Value */
-            value: number;
+            value: number | null;
         };
         /** NeighborV1Read */
         NeighborV1Read: {
@@ -2974,6 +3119,8 @@ export interface components {
             device_id: string;
             /** Name */
             name: string;
+            /** Hostname */
+            hostname?: string | null;
             /** Site */
             site: string;
             device_type: components["schemas"]["DeviceType"];
@@ -3670,6 +3817,39 @@ export interface operations {
             };
         };
     };
+    get_device_host_metrics_api_v1_devices__device_id__host_metrics_get: {
+        parameters: {
+            query?: {
+                range_hours?: number;
+            };
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceHostMetrics"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_device_api_v1_devices__device_id__get: {
         parameters: {
             query?: never;
@@ -4062,6 +4242,92 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DeviceMetricSeries"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_device_metric_api_v1_devices__device_id__metrics__metric_key__get: {
+        parameters: {
+            query?: {
+                range_hours?: components["schemas"]["BandwidthRangeHours"];
+            };
+            header?: never;
+            path: {
+                device_id: string;
+                metric_key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceMetricResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Bad Gateway */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_device_health_api_v1_devices__device_id__health_get: {
+        parameters: {
+            query?: {
+                range_hours?: components["schemas"]["BandwidthRangeHours"];
+                step_seconds?: number;
+            };
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceHealthSeries"];
                 };
             };
             /** @description Validation Error */

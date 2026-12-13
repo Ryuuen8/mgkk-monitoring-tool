@@ -13,7 +13,7 @@ from datetime import datetime
 from typing import Any
 
 from dotenv import load_dotenv
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
@@ -53,9 +53,18 @@ async def _match_device(
         if device is not None:
             return device
     if hostname:
+        identifier = hostname.strip().lower()
+        if not identifier:
+            return None
         return await session.scalar(
             select(Device)
-            .where(or_(Device.name == hostname, Device.hostname == hostname))
+            .where(
+                or_(
+                    func.lower(Device.name) == identifier,
+                    func.lower(Device.hostname) == identifier,
+                    func.lower(Device.snmp_system_name) == identifier,
+                )
+            )
             .options(selectinload(Device.site), selectinload(Device.parent))
         )
     return None

@@ -268,8 +268,13 @@ services:
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION_TIME:-180d}
       - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-80GB}
+    # The optional Windows host exporter listens outside Docker; the dedicated
+    # bridge and host-gateway entry let Prometheus reach it on the host.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks:
       - internal
+      - hostmetrics
     volumes:
       - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./deploy/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
@@ -425,3 +430,10 @@ networks:
     ipam:
       config:
         - subnet: ${EGRESS_SUBNET:-172.29.0.0/24}
+  hostmetrics:
+    # Only Prometheus joins this bridge. It exists so Prometheus can reach the
+    # optional host temperature exporter; nothing publishes a host port.
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${HOSTMETRICS_SUBNET:-172.30.0.0/24}

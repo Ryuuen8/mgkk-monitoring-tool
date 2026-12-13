@@ -73,6 +73,16 @@ The lab override publishes the syslog receiver on `127.0.0.1:5514` for local
 testing. Do not expose the stack outside the lab until you have replaced the lab
 certificate and credentials.
 
+## Host CPU temperature (optional, Windows)
+
+Docker containers cannot read motherboard sensors, so this PC's CPU
+temperature is collected by a small exporter on the Windows host. It reads
+LibreHardwareMonitor's web server, Prometheus scrapes it at
+`host.docker.internal:9877`, and the provisioned **Host Health** dashboard plus
+two alert rules show the result. See
+[Host CPU temperature](./docs/host-metrics.md) for prerequisites, installation,
+and troubleshooting.
+
 ## Start the frontend
 
 In a separate terminal:
@@ -396,6 +406,7 @@ behavior in `.env`:
 See the [Phase 3 alerting guide](./docs/phase-3-alerting.md) for rule details,
 profile thresholds, inhibition mechanics, API examples, and MikroTik/Cisco
 syslog and trap configuration, plus
+[Windows Event Log forwarding](./docs/windows-syslog.md),
 [Deployment on a management network](./docs/deployment.md),
 [Cisco device hardening](./docs/cisco-hardening.md), and
 [Secrets and key rotation](./docs/secrets.md).

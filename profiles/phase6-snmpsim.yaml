@@ -1,5 +1,0 @@
-schema_version: 1
-name: phase6-snmpsim
-inherits: generic-snmp
-match:
-  sysObjectID_prefix: 1.3.6.1.4.1.8072.3.2.10

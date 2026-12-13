@@ -466,6 +466,11 @@ def _publish_snmp_up(device: Device, value: int) -> None:
     )
 
 
+def _clear_device_health(device: Device) -> None:
+    for label in _HEALTH_GAUGES.values():
+        telemetry.remove_device_gauge(label, device.name, device.site.code)
+
+
 def _publish_device_telemetry(
     device: Device, result: CollectionResult | ProfileResult
 ) -> None:
@@ -495,6 +500,7 @@ def _publish_device_telemetry(
         )
     else:
         telemetry.remove_device_gauge("device_stack_master_id", device.name, site)
+    _clear_device_health(device)
     if result.health is None:
         return
     for field, label in _HEALTH_GAUGES.items():
@@ -1305,6 +1311,39 @@ def _publish(device: Device, result: PingResult) -> None:
     _publish_parent_info(device)
 
 
+_HEALTH_EVENT_FIELDS = (
+    "cpu_usage_percent",
+    "memory_used_bytes",
+    "memory_total_bytes",
+    "disk_used_bytes",
+    "disk_total_bytes",
+    "temperature_celsius",
+    "voltage_volts",
+    "fan_speed_rpm",
+    "fans_ok",
+    "power_supplies_ok",
+    "power_supplies_total",
+    "power_supplies_failed",
+)
+
+
+async def _publish_device_health(device: Device) -> None:
+    """Publish the latest SNMP health gauges so open dashboards update live."""
+    values = {field: getattr(device, field) for field in _HEALTH_EVENT_FIELDS}
+    if all(value is None for value in values.values()):
+        return
+    await events.publish_event(
+        "device_health",
+        {
+            "device": device.name,
+            "device_id": str(device.public_id),
+            "site": device.site.code,
+            "uptime_seconds": device.uptime_seconds,
+            **values,
+        },
+    )
+
+
 async def _publish_device_status(device: Device, result: PingResult) -> None:
     previous = _last_device_status.get(device.id)
     _last_device_status[device.id] = result.is_alive
@@ -1437,6 +1476,7 @@ async def poll_device(
                 if snmp_device:
                     # Publish before rollback: rollback expires the loaded site.
                     _publish_snmp_up(device, 0)
+                    _clear_device_health(device)
                 name = device.name
                 device_id = device.id
                 await session.rollback()
@@ -1465,6 +1505,17 @@ async def poll_device(
         logger.info("Device check failed: %s (%s)", device.name, device.mgmt_ip)
 
     await _publish_device_status(device, result)
+    if result.is_alive and device.check_type != DeviceCheckType.PING_ONLY:
+        await _publish_device_health(device)
+    await events.publish_event(
+        "device_metrics",
+        {
+            "device": device.name,
+            "device_id": str(device.public_id),
+            "site": device.site.code,
+            "up": result.is_alive,
+        },
+    )
     return result
 
 

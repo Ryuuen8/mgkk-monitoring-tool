@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -7,15 +8,19 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
 import type { ReactNode } from "react";
 import DeviceDetailV1 from "./DeviceDetailV1";
 import {
   api,
+  fetchDeviceMetric,
   type DeviceBandwidth,
+  type DeviceHostMetrics,
   type DeviceV1,
   type InterfaceConnectivity,
   type NetworkInterface,
 } from "../api/client";
+import { useLiveEvents, type LiveEvent } from "../hooks/useLiveEvents";
 
 const setOption = vi.fn();
 
@@ -37,10 +42,14 @@ vi.mock("../api/client", async (importOriginal) => {
   return {
     ...actual,
     api: { ...actual.api, GET: vi.fn(), PATCH: vi.fn() },
+    fetchDeviceMetric: vi.fn(),
   };
 });
 
 const getMock = api.GET as unknown as ReturnType<typeof vi.fn>;
+const fetchMetricMock = vi.mocked(fetchDeviceMetric);
+let liveEventHandler: ((event: LiveEvent) => void) | undefined;
+let activeQueryClient: QueryClient;
 
 const device: DeviceV1 = {
   id: "dev-1",
@@ -111,6 +120,7 @@ type StubOptions = {
   bandwidthBody: DeviceBandwidth;
   interfaces?: unknown[];
   connectivity?: unknown[];
+  hostMetrics?: DeviceHostMetrics;
 };
 
 const interfaceRow: NetworkInterface = {
@@ -157,6 +167,7 @@ function stubApi({
   bandwidthBody,
   interfaces = [],
   connectivity = [],
+  hostMetrics = { available: false },
 }: StubOptions) {
   getMock.mockImplementation(async (path: string) => {
     switch (path) {
@@ -215,6 +226,8 @@ function stubApi({
         return { data: connectivity };
       case "/api/v1/devices/{device_id}/bandwidth":
         return { data: bandwidthBody };
+      case "/api/v1/devices/{device_id}/host-metrics":
+        return { data: hostMetrics };
       default:
         throw new Error(`unexpected GET ${path}`);
     }
@@ -222,14 +235,18 @@ function stubApi({
 }
 
 function wrapper({ children }: { children: ReactNode }) {
-  const client = new QueryClient({
+  activeQueryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+  return (
+    <MemoryRouter initialEntries={["/devices/dev-1"]}>
+      <QueryClientProvider client={activeQueryClient}>{children}</QueryClientProvider>
+    </MemoryRouter>
+  );
 }
 
 function renderDetail() {
-  render(
+  return render(
     <DeviceDetailV1
       deviceId="dev-1"
       canManage={false}
@@ -243,6 +260,23 @@ function renderDetail() {
 
 beforeEach(() => {
   setOption.mockClear();
+  getMock.mockReset();
+  fetchMetricMock.mockReset();
+  fetchMetricMock.mockImplementation(async (_deviceId, metricKey, rangeHours) => ({
+    metric_key: metricKey,
+    unit: "",
+    step_seconds: 30,
+    range_seconds: rangeHours * 3600,
+    current: 1,
+    points: [{ t: 1_790_000_000, value: 1 }],
+    observed_at: new Date().toISOString(),
+    stale: false,
+  }));
+  liveEventHandler = undefined;
+  vi.mocked(useLiveEvents).mockImplementation((handler) => {
+    liveEventHandler = handler;
+    return "live";
+  });
 });
 
 afterEach(() => {
@@ -286,7 +320,10 @@ describe("DeviceDetailV1 bandwidth chart", () => {
 
     const bandwidthOptions = setOption.mock.calls
       .map(([options]) => options)
-      .find((options) => options?.series?.[0]?.name === "Inbound");
+      .find(
+        (options) =>
+          options?.series?.length === 4 && options.series[0]?.name === "Inbound",
+      );
     expect(bandwidthOptions?.series).toHaveLength(4);
     for (const series of bandwidthOptions.series) {
       expect(series.showSymbol).toBe(true);
@@ -310,5 +347,193 @@ describe("DeviceDetailV1 bandwidth chart", () => {
     expect(
       await screen.findByText("core-sw · GigabitEthernet1/0/24"),
     ).toBeTruthy();
+  });
+});
+
+describe("DeviceDetailV1 live graphs", () => {
+  it("refreshes only the open device after its next metrics scrape", async () => {
+    vi.useFakeTimers({
+      shouldAdvanceTime: true,
+      toFake: ["setTimeout", "clearTimeout"],
+    });
+    try {
+      stubApi({ bandwidthBody: bandwidth(2), interfaces: [interfaceRow] });
+      const view = renderDetail();
+      await screen.findByRole("img", {
+        name: "PC12 aggregate bandwidth and utilization",
+      });
+      await waitFor(() => expect(fetchMetricMock).toHaveBeenCalledTimes(7));
+      expect(screen.getByText("Live updates")).toBeTruthy();
+
+      const graphPaths = [
+        "/api/v1/devices/{device_id}",
+        "/api/v1/devices/{device_id}/metrics",
+        "/api/v1/devices/{device_id}/interfaces",
+        "/api/v1/devices/{device_id}/interfaces/summary",
+        "/api/v1/devices/{device_id}/interfaces/{interface_id}/metrics",
+        "/api/v1/devices/{device_id}/bandwidth",
+      ];
+      const callCount = (path: string) =>
+        getMock.mock.calls.filter(([requestedPath]) => requestedPath === path).length;
+      await waitFor(() => {
+        for (const path of graphPaths) expect(callCount(path)).toBeGreaterThan(0);
+      });
+      const initialCounts = Object.fromEntries(
+        graphPaths.map((path) => [path, callCount(path)]),
+      );
+      const initialMetricCalls = fetchMetricMock.mock.calls.length;
+
+      act(() => {
+        liveEventHandler?.({ type: "device_metrics", device_id: "dev-other" });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(16_000);
+      });
+      for (const path of graphPaths) {
+        expect(callCount(path)).toBe(initialCounts[path]);
+      }
+
+      act(() => {
+        liveEventHandler?.({ type: "device_metrics", device_id: "dev-1" });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_999);
+      });
+      for (const path of graphPaths) {
+        expect(callCount(path)).toBe(initialCounts[path]);
+      }
+      expect(fetchMetricMock).toHaveBeenCalledTimes(initialMetricCalls);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      await waitFor(() => {
+        for (const path of graphPaths) {
+          expect(callCount(path)).toBeGreaterThan(initialCounts[path]);
+        }
+        expect(fetchMetricMock.mock.calls.length).toBeGreaterThan(initialMetricCalls);
+      });
+
+      act(() => {
+        liveEventHandler?.({ type: "device_metrics", device_id: "dev-1" });
+      });
+      view.unmount();
+      const callsAfterUnmount = getMock.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(16_000);
+      });
+      expect(getMock).toHaveBeenCalledTimes(callsAfterUnmount);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses the current metric value instead of the downsampled ring value", async () => {
+    stubApi({ bandwidthBody: bandwidth(0) });
+    fetchMetricMock.mockImplementation(async (_deviceId, metricKey, rangeHours) => ({
+      metric_key: metricKey,
+      unit: "%",
+      step_seconds: 300,
+      range_seconds: rangeHours * 3600,
+      current: 42,
+      points: [{ t: 1_790_000_000, value: 4 }],
+      observed_at: new Date().toISOString(),
+      stale: false,
+    }));
+    renderDetail();
+
+    await waitFor(() => {
+      const calls = setOption.mock.calls.map(([options]) => options);
+      expect(calls.some((options) =>
+        options?.series?.length === 1 &&
+        options.series[0]?.type === "pie" &&
+        options.series[0]?.data?.[0]?.value === 42,
+      )).toBe(true);
+    });
+  });
+
+  it("shows LibreHardwareMonitor readings for the host", async () => {
+    stubApi({
+      bandwidthBody: bandwidth(0),
+      hostMetrics: {
+        available: true,
+        hostname: "MGKKPC-01",
+        cpu_temperature_celsius: 57.5,
+        cpu_hardware: "AMD Ryzen 5 5600G",
+        cpu_sensor: "Core (Tctl/Tdie)",
+        reader_ok: true,
+        last_read_at: "2026-12-13T01:00:00Z",
+        range_seconds: 86_400,
+        step_seconds: 300,
+        cpu_history: [
+          { t: 1_765_000_000, value: 55.5 },
+          { t: 1_765_000_300, value: 57.5 },
+        ],
+        sensors: [
+          {
+            hardware: "AMD Ryzen 5 5600G",
+            sensor: "Core (Tctl/Tdie)",
+            value_celsius: 57.5,
+          },
+          {
+            hardware: "Nuvoton NCT6687D",
+            sensor: "System",
+            value_celsius: 42,
+          },
+        ],
+      },
+    });
+    renderDetail();
+
+    expect(await screen.findByText("Host sensors")).toBeTruthy();
+    expect(await screen.findByText("Host CPU temperature")).toBeTruthy();
+    await waitFor(() => {
+      const calls = setOption.mock.calls.map(([options]) => options);
+      expect(
+        calls.some(
+          (options) =>
+            options?.yAxis?.name === "°C" &&
+            options.series?.[0]?.data?.length === 2,
+        ),
+      ).toBe(true);
+    });
+    expect(screen.getAllByText("57.5 °C").length).toBeGreaterThan(0);
+    expect(screen.getByText("Healthy")).toBeTruthy();
+    expect(
+      screen.getAllByText("Core (Tctl/Tdie)", { exact: false }).length,
+    ).toBeGreaterThan(0);
+    expect(screen.queryByText("Temperature")).toBeNull();
+    expect(screen.getByText("Fan health")).toBeTruthy();
+  });
+
+  it("applies health events without waiting for historical queries", async () => {
+    stubApi({ bandwidthBody: bandwidth(0) });
+    renderDetail();
+    await screen.findByText("Device facts");
+    await waitFor(() => {
+      expect(activeQueryClient.getQueryData(["v1-device", "dev-1"])).toBeDefined();
+    });
+
+    act(() => {
+      liveEventHandler?.({
+        type: "device_health",
+        device_id: "dev-1",
+        cpu_usage_percent: 47.5,
+        memory_used_bytes: 600,
+        memory_total_bytes: 1_000,
+        temperature_celsius: 42,
+        fans_ok: false,
+      });
+    });
+
+    expect(activeQueryClient.getQueryData<DeviceV1>(["v1-device", "dev-1"]))
+      .toMatchObject({
+        name: "PC12",
+        cpu_usage_percent: 47.5,
+        memory_used_bytes: 600,
+        memory_total_bytes: 1_000,
+        temperature_celsius: 42,
+        fans_ok: false,
+      });
   });
 });

@@ -39,7 +39,9 @@ export type DeviceV1 = components["schemas"]["DeviceV1Read"];
 export type DeviceV1Create = components["schemas"]["DeviceV1Create"];
 export type DeviceV1Update = components["schemas"]["DeviceV1Update"];
 export type DeviceV1Status = components["schemas"]["DeviceV1Status"];
+export type DeviceHostMetrics = components["schemas"]["DeviceHostMetrics"];
 export type DeviceMetricSeries = components["schemas"]["DeviceMetricSeries"];
+export type DeviceHealthSeries = components["schemas"]["DeviceHealthSeries"];
 export type CollectorV1 = components["schemas"]["DeviceV1Read"]["collector"];
 export type InterfaceMetrics = components["schemas"]["InterfaceMetrics"];
 export type InterfaceSummary = components["schemas"]["InterfaceSummaryRead"];
@@ -76,6 +78,15 @@ export type DiscoveryRunsPage =
   components["schemas"]["Page_DiscoveryRunRead_"];
 export type DiscoveryCandidatesPage =
   components["schemas"]["Page_DiscoveryCandidateRead_"];
+
+export type DeviceMetricResponse = {
+  metric_key: string;
+  unit: string;
+  step_seconds: number;
+  range_seconds: number;
+  current: number | null;
+  points: MetricPoint[];
+};
 
 export const DEVICE_TYPES: DeviceType[] = [
   "router",
@@ -276,4 +287,30 @@ export function changedDeviceFields(
     }
   }
   return changed as DeviceV1Update;
+}
+
+/** Fetch a single device metric time series from the generic endpoint. */
+export async function fetchDeviceMetric(
+  deviceId: string,
+  metricKey: string,
+  rangeHours: number,
+): Promise<DeviceMetricResponse> {
+  const baseUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "";
+  const token = getAccessToken();
+  const headers: HeadersInit = {
+    "Content-Type": "application/json",
+  };
+  if (token) headers["Authorization"] = `Bearer ${token}`;
+
+  const response = await fetch(
+    `${baseUrl}/api/v1/devices/${deviceId}/metrics/${metricKey}?range_hours=${rangeHours}`,
+    { headers }
+  );
+
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: "Request failed" }));
+    throw new Error(errorMessage(error));
+  }
+
+  return response.json();
 }

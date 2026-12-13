@@ -289,6 +289,49 @@ async def test_process_message_matches_device_and_persists(
     assert len(posted_alerts) == 1
 
 
+async def test_process_message_matches_device_by_snmp_system_name(
+    session,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    published: list[tuple[str, dict]] = []
+
+    async def fake_publish(_event_type: str, _payload: dict) -> None:
+        published.append((_event_type, _payload))
+
+    monkeypatch.setattr(receiver.events, "publish_event", fake_publish)
+
+    site = Site(code="HQ", name="Headquarters")
+    session.add(site)
+    await session.flush()
+    device = Device(
+        site_id=site.id,
+        site=site,
+        name="PC12",
+        mgmt_ip="192.0.2.70",
+        snmp_system_name="MGKKPC-01",
+        poll_interval_seconds=60,
+    )
+    session.add(device)
+    await session.commit()
+
+    maker = async_sessionmaker(session.bind, expire_on_commit=False)
+    stored = await receiver.process_message(
+        "<132>1 2026-12-13T02:40:00Z mgkkpc-01 mgkk-eventlog - - - "
+        "Application warning from the Windows event log",
+        "172.28.0.1",
+        session_factory=maker,
+        now=NOW,
+    )
+
+    assert stored is True
+    row = await session.scalar(select(SyslogEvent))
+    assert row is not None
+    assert row.device_id == device.id
+    assert row.hostname == "mgkkpc-01"
+    assert str(row.source_ip) == "172.28.0.1"
+    assert published[0][1]["device_id"] == str(device.public_id)
+
+
 async def test_syslog_api_filters(
     client: AsyncClient, session, monkeypatch: pytest.MonkeyPatch
 ):

@@ -3,16 +3,16 @@ import cytoscape, { type Core, type ElementDefinition } from "cytoscape";
 import type * as CytoscapeType from "cytoscape";
 import { useEffect, useMemo, useRef } from "react";
 import { api, errorMessage, type Topology } from "../api/client";
+import {
+  DEFAULT_ICON,
+  ICON_BODIES,
+  STATUS_ICON_COLOR,
+  detectIconType,
+  deviceIcon,
+} from "./topologyIcons";
 
 type Props = {
   onOpenDevice: (id: string) => void;
-};
-
-const STATUS_STYLE: Record<string, { border: string; fill: string }> = {
-  up: { border: "#68d2ad", fill: "#1b3a35" },
-  down: { border: "#e2726e", fill: "#3a2426" },
-  unknown: { border: "#5a6772", fill: "#1a222b" },
-  ghost: { border: "#4a5763", fill: "#151c24" },
 };
 
 function nodeStatus(up: boolean | null): string {
@@ -42,6 +42,7 @@ function buildElements(data: Topology): ElementDefinition[] {
         label: node.name,
         site: node.site,
         status: nodeStatus(node.up),
+        type: detectIconType(node.name, node.hostname, node.device_type),
         ghost: false,
       },
     });
@@ -87,11 +88,17 @@ const STYLE: CytoscapeType.StylesheetJson = [
   {
     selector: "node",
     style: {
-      width: 32,
-      height: 32,
-      "background-color": "#1a222b",
-      "border-width": 2,
-      "border-color": "#5a6772",
+      width: 40,
+      height: 40,
+      "background-color": "transparent",
+      "background-image": DEFAULT_ICON,
+      "background-fit": "contain",
+      "background-width": "100%",
+      "background-height": "100%",
+      "background-position-x": "50%",
+      "background-position-y": "50%",
+      "background-opacity": 1,
+      "border-width": 0,
       label: "data(label)",
       color: "#e9edf2",
       "font-size": 10,
@@ -102,16 +109,19 @@ const STYLE: CytoscapeType.StylesheetJson = [
       "text-outline-width": 2,
     },
   },
-  ...Object.entries(STATUS_STYLE).map(([status, colors]) => ({
-    selector: `node[status = "${status}"]`,
-    style: {
-      "background-color": colors.fill,
-      "border-color": colors.border,
-    },
-  })),
+  ...Object.keys(ICON_BODIES).flatMap((type) =>
+    Object.entries(STATUS_ICON_COLOR).map(([status, color]) => ({
+      selector: `node[type = "${type}"][status = "${status}"]`,
+      style: { "background-image": deviceIcon(type, color) },
+    })),
+  ),
   {
     selector: 'node[status = "ghost"]',
     style: {
+      "background-color": "#151c24",
+      "background-image": "none",
+      "border-width": 2,
+      "border-color": "#4a5763",
       "border-style": "dashed",
       shape: "round-rectangle",
       width: 36,

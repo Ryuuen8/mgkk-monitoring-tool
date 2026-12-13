@@ -38,12 +38,29 @@ def test_internal_services_have_no_host_ports() -> None:
 
 
 def test_data_and_alerting_services_stay_off_the_edge_network() -> None:
-    for name in ("postgres", "redis", "prometheus"):
+    for name in ("postgres", "redis"):
         assert COMPOSE["services"][name]["networks"] == ["internal"]
+
+    prometheus = COMPOSE["services"]["prometheus"]
+    assert prometheus["networks"] == ["internal", "hostmetrics"]
+    assert "edge" not in prometheus["networks"]
 
     alertmanager = COMPOSE["services"]["alertmanager"]
     assert alertmanager["networks"] == ["internal", "egress"]
     assert "edge" not in alertmanager["networks"]
+
+
+def test_only_prometheus_joins_the_host_metrics_bridge() -> None:
+    network = COMPOSE["networks"]["hostmetrics"]
+    assert network["driver"] == "bridge"
+    assert not network.get("internal")
+
+    attached = {
+        name
+        for name, service in COMPOSE["services"].items()
+        if "hostmetrics" in service.get("networks", [])
+    }
+    assert attached == {"prometheus"}
 
 
 def test_internal_network_has_no_default_route() -> None:

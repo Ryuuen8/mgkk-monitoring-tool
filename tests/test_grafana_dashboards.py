@@ -25,6 +25,13 @@ REQUIRED_PANELS = {
         "Port speed",
         "Hardware health (fan/PSU 1 ok, 0 alert, -1 n/a · temperature °C)",
     },
+    "host-health.json": {
+        "CPU temperature",
+        "CPU temperature history",
+        "All temperature sensors",
+        "Exporter status",
+        "Last successful read",
+    },
 }
 
 
@@ -38,10 +45,12 @@ def test_every_dashboard_is_valid_json() -> None:
         assert body["title"]
         assert body["uid"].startswith("mgkk-")
         variables = {item["name"] for item in body["templating"]["list"]}
-        assert {"datasource", "device"} <= variables
+        assert "datasource" in variables
+        if path.name != "host-health.json":
+            assert "device" in variables
 
 
-def test_router_and_switch_dashboards_have_required_panels() -> None:
+def test_required_dashboards_have_required_panels() -> None:
     for name, titles in REQUIRED_PANELS.items():
         body = _load(name)
         panels = {panel["title"]: panel for panel in body["panels"]}

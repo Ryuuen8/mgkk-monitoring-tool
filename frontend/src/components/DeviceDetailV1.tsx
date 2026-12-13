@@ -1,18 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import * as echarts from "echarts/core";
-import { LineChart } from "echarts/charts";
+import { BarChart, LineChart } from "echarts/charts";
 import {
   GridComponent,
   LegendComponent,
   TooltipComponent,
 } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueries, useQueryClient } from "@tanstack/react-query";
+import { useSearchParams } from "react-router-dom";
+import { ErrorBoundary } from "./ErrorBoundary";
 import {
   api,
   autoBandwidthInterface,
   errorMessage,
-  formatCollector,
+  fetchDeviceMetric,
   formatLatency,
   formatMbps,
   formatOsFamily,
@@ -20,7 +22,9 @@ import {
   peakUtilization,
   showsPacketLoss,
   type DeviceBandwidth,
+  type DeviceHostMetrics,
   type DeviceMetricSeries,
+  type DeviceV1,
   type DeviceV1Status,
   type InterfaceAttachment,
   type InterfaceConnectivity,
@@ -28,6 +32,12 @@ import {
   type NetworkInterface,
 } from "../api/client";
 import { useLiveEvents } from "../hooks/useLiveEvents";
+import { METRICS, RANGE_OPTIONS as REGISTRY_RANGE_OPTIONS, type MetricEntry, type RangeOption } from "../metrics/registry";
+import { MetricGraphTile } from "./MetricGraphTile";
+import { RangeSelector } from "./RangeSelector";
+import { DeviceFactsPanel } from "./DeviceFactsPanel";
+import { HostSensorsPanel } from "./HostSensorsPanel";
+import { NotCollectedList } from "./NotCollectedList";
 
 type Props = {
   deviceId: string;
@@ -37,12 +47,61 @@ type Props = {
   onCoverage: () => void;
 };
 
-echarts.use([LineChart, GridComponent, LegendComponent, TooltipComponent, CanvasRenderer]);
+echarts.use([
+  BarChart,
+  LineChart,
+  GridComponent,
+  LegendComponent,
+  TooltipComponent,
+  CanvasRenderer,
+]);
 
-const RANGE_OPTIONS = [
+const BANDWIDTH_RANGE_OPTIONS = [
   { hours: 24, label: "24 hours", step: 300 },
   { hours: 168, label: "7 days", step: 1800 },
   { hours: 720, label: "30 days", step: 3600 },
+] as const;
+
+/** Host board temperature history read from LibreHardwareMonitor. */
+const HOST_CPU_TEMPERATURE_METRIC: MetricEntry = {
+  key: "host_cpu_temperature",
+  label: "Host CPU temperature",
+  unit: "°C",
+  chartType: "line",
+  span2: false,
+  color: "#e7aa64",
+  format: (value) => (value == null ? "—" : value.toFixed(1)),
+  yAxisMin: 0,
+  accessibleSummary: (current, points) => {
+    const valid = points.filter((point) => point.value != null);
+    if (current == null && valid.length === 0) {
+      return "Host CPU temperature: no data";
+    }
+    const peak =
+      valid.length > 0
+        ? Math.max(...valid.map((point) => point.value ?? 0))
+        : null;
+    return `Host CPU temperature: ${current == null ? "—" : `${current.toFixed(1)} °C`}, peak ${peak == null ? "—" : `${peak.toFixed(1)} °C`} over range`;
+  },
+};
+
+const GRAPH_REFETCH_INTERVAL_MS = 30_000;
+// Prometheus scrapes worker gauges every 15 seconds.
+const PROMETHEUS_SCRAPE_GRACE_MS = 16_000;
+const DEVICE_HEALTH_EVENT_FIELDS = [
+  "cpu_usage_percent",
+  "memory_used_bytes",
+  "memory_total_bytes",
+  "disk_used_bytes",
+  "disk_total_bytes",
+  "temperature_celsius",
+  "voltage_volts",
+  "fan_speed_rpm",
+  "fans_ok",
+  "power_supplies_ok",
+  "power_supplies_total",
+  "power_supplies_failed",
+  "uptime_seconds",
 ] as const;
 
 function statusLabel(value: number | null): string {
@@ -62,6 +121,40 @@ function formatSpeed(value: number | null): string {
 function formatMemory(used: number | null, total: number | null): string {
   if (used == null || total == null || total <= 0) return "—";
   return `${((used / total) * 100).toFixed(0)}%`;
+}
+
+/** Values shown in the device resource-utilization chart. */
+function utilizationRows(
+  device: Pick<
+    DeviceV1,
+    "cpu_usage_percent" | "memory_used_bytes" | "memory_total_bytes"
+  >,
+  peakInterfaceUtilization: number | null,
+): [string, number][] {
+  const rows: [string, number][] = [];
+  if (
+    device.cpu_usage_percent != null &&
+    Number.isFinite(device.cpu_usage_percent)
+  ) {
+    rows.push(["CPU", device.cpu_usage_percent]);
+  }
+  if (
+    device.memory_used_bytes != null &&
+    device.memory_total_bytes != null &&
+    device.memory_total_bytes > 0
+  ) {
+    rows.push([
+      "Memory",
+      (device.memory_used_bytes / device.memory_total_bytes) * 100,
+    ]);
+  }
+  if (
+    peakInterfaceUtilization != null &&
+    Number.isFinite(peakInterfaceUtilization)
+  ) {
+    rows.push(["Peak interface", peakInterfaceUtilization]);
+  }
+  return rows;
 }
 
 function interfaceLabel(item: NetworkInterface): string {
@@ -85,7 +178,9 @@ function DeviceDetailV1({
   onEdit,
   onCoverage,
 }: Props) {
-  const [rangeHours, setRangeHours] = useState<(typeof RANGE_OPTIONS)[number]["hours"]>(24);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialRangeHours = Number(searchParams.get("range") || "24");
+  const [rangeHours, setRangeHours] = useState<number>(initialRangeHours);
   const [reachabilityRangeMinutes, setReachabilityRangeMinutes] = useState(1440);
   const [selectedInterfaceId, setSelectedInterfaceId] = useState<number | null>(null);
   const [showInterfaces, setShowInterfaces] = useState(false);
@@ -94,13 +189,22 @@ function DeviceDetailV1({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [savingSpeed, setSavingSpeed] = useState(false);
   const bandwidthChartElement = useRef<HTMLDivElement>(null);
+  const utilizationChartElement = useRef<HTMLDivElement>(null);
   const trafficChartElement = useRef<HTMLDivElement>(null);
   const errorChartElement = useRef<HTMLDivElement>(null);
   const reachabilityChartElement = useRef<HTMLDivElement>(null);
+  const graphRefreshTimer = useRef<number | null>(null);
   const queryClient = useQueryClient();
 
-  useLiveEvents((event) => {
-    if (event.type === "device_status" && event.device_id === deviceId) {
+  const handleRangeChange = (range: RangeOption) => {
+    setRangeHours(range.hours);
+    setSearchParams({ range: String(range.hours) });
+  };
+
+  const liveConnection = useLiveEvents((event) => {
+    if (event.device_id !== deviceId) return;
+
+    if (event.type === "device_status") {
       queryClient.setQueryData<Record<string, DeviceV1Status>>(
         ["v1-device-status"],
         (previous) => {
@@ -119,9 +223,22 @@ function DeviceDetailV1({
         },
       );
     }
+    if (event.type === "device_health") {
+      queryClient.setQueryData<DeviceV1>(
+        ["v1-device", deviceId],
+        (previous) => {
+          if (!previous) return previous;
+          const updates: Record<string, number | boolean | null> = {};
+          for (const field of DEVICE_HEALTH_EVENT_FIELDS) {
+            const value = event[field];
+            if (value !== undefined) updates[field] = value;
+          }
+          return { ...previous, ...updates };
+        },
+      );
+    }
     if (
       event.type === "interface_status" &&
-      event.device_id === deviceId &&
       event.interface
     ) {
       queryClient.setQueryData<NetworkInterface[]>(
@@ -138,7 +255,36 @@ function DeviceDetailV1({
           ),
       );
     }
+    if (event.type === "device_metrics") {
+      if (graphRefreshTimer.current !== null) {
+        window.clearTimeout(graphRefreshTimer.current);
+      }
+      graphRefreshTimer.current = window.setTimeout(() => {
+        graphRefreshTimer.current = null;
+        const queryKeys = [
+          ["v1-device", deviceId],
+          ["v1-device-metric", deviceId],
+          ["v1-device-metrics", deviceId],
+          ["v1-device-interfaces", deviceId],
+          ["v1-interface-summary", deviceId],
+          ["v1-interface-metrics", deviceId],
+          ["v1-device-bandwidth", deviceId],
+        ];
+        for (const queryKey of queryKeys) {
+          void queryClient.invalidateQueries({ queryKey });
+        }
+      }, PROMETHEUS_SCRAPE_GRACE_MS);
+    }
   });
+
+  useEffect(
+    () => () => {
+      if (graphRefreshTimer.current !== null) {
+        window.clearTimeout(graphRefreshTimer.current);
+      }
+    },
+    [],
+  );
 
   const statusQuery = useQuery<Record<string, DeviceV1Status>>({
     queryKey: ["v1-device-status"],
@@ -161,7 +307,41 @@ function DeviceDetailV1({
       if (response.error) throw new Error(errorMessage(response.error));
       return response.data;
     },
+    refetchInterval: GRAPH_REFETCH_INTERVAL_MS,
   });
+
+  // LibreHardwareMonitor readings, only when this device is the Docker host.
+  const hostMetricsQuery = useQuery<DeviceHostMetrics>({
+    queryKey: ["v1-device-host-metrics", deviceId, rangeHours],
+    queryFn: async () => {
+      const response = await api.GET(
+        "/api/v1/devices/{device_id}/host-metrics",
+        {
+          params: {
+            path: { device_id: deviceId },
+            query: { range_hours: rangeHours },
+          },
+        },
+      );
+      if (response.error) throw new Error(errorMessage(response.error));
+      return response.data;
+    },
+    refetchInterval: GRAPH_REFETCH_INTERVAL_MS,
+  });
+
+  // Generic metric queries for graph tiles
+  const metricQueries = useQueries({
+    queries: METRICS.map((metric) => ({
+      queryKey: ["v1-device-metric", deviceId, metric.key, rangeHours],
+      queryFn: async () => {
+        const response = await fetchDeviceMetric(deviceId, metric.key, rangeHours);
+        return response;
+      },
+      refetchInterval: GRAPH_REFETCH_INTERVAL_MS,
+      enabled: !!deviceId,
+    })),
+  });
+
   const metricsQuery = useQuery({
     queryKey: ["v1-device-metrics", deviceId, reachabilityRangeMinutes],
     queryFn: async () => {
@@ -205,7 +385,7 @@ function DeviceDetailV1({
   const connectivityById = new Map(
     (connectivityQuery.data ?? []).map((item) => [item.interface_id, item]),
   );
-  const range = RANGE_OPTIONS.find((option) => option.hours === rangeHours)!;
+  const range = BANDWIDTH_RANGE_OPTIONS.find((option) => option.hours === rangeHours)!;
   const summaryQuery = useQuery({
     queryKey: ["v1-interface-summary", deviceId],
     enabled: interfaces.length > 0,
@@ -264,7 +444,7 @@ function DeviceDetailV1({
       if (response.error) throw new Error(errorMessage(response.error));
       return response.data;
     },
-    refetchInterval: 60_000,
+    refetchInterval: GRAPH_REFETCH_INTERVAL_MS,
   });
   const selectedMetrics = linkMetricsQuery.data;
   const bandwidthQuery = useQuery<DeviceBandwidth>({
@@ -279,7 +459,7 @@ function DeviceDetailV1({
       if (response.error) throw new Error(errorMessage(response.error));
       return response.data;
     },
-    refetchInterval: 60_000,
+    refetchInterval: GRAPH_REFETCH_INTERVAL_MS,
   });
   const showLoss = showsPacketLoss(deviceQuery.data?.check_type);
 
@@ -358,6 +538,78 @@ function DeviceDetailV1({
   }, [metricsQuery.data, showLoss]);
 
   useEffect(() => {
+    const element = utilizationChartElement.current;
+    const deviceData = deviceQuery.data;
+    if (!element || !deviceData) return;
+    const rows = utilizationRows(
+      deviceData,
+      peakUtilization(summaryQuery.data ?? []),
+    );
+    if (rows.length === 0) return;
+    const chart = echarts.init(element);
+    chart.setOption({
+      backgroundColor: "transparent",
+      animation: false,
+      grid: { left: 108, right: 62, top: 6, bottom: 22 },
+      tooltip: { trigger: "axis", axisPointer: { type: "shadow" } },
+      xAxis: {
+        type: "value",
+        min: 0,
+        max: 100,
+        axisLabel: {
+          color: "#6f7d88",
+          fontFamily: "DM Mono",
+          fontSize: 10,
+          formatter: "{value}%",
+        },
+        axisLine: { show: false },
+        axisTick: { show: false },
+        splitLine: { lineStyle: { color: "#26313a" } },
+      },
+      yAxis: {
+        type: "category",
+        data: rows.map(([label]) => label),
+        axisLabel: { color: "#aab5bf", fontSize: 11 },
+        axisLine: { show: false },
+        axisTick: { show: false },
+      },
+      series: [
+        {
+          type: "bar",
+          barWidth: 14,
+          showBackground: true,
+          backgroundStyle: {
+            color: "rgb(255 255 255 / 4%)",
+            borderRadius: 999,
+          },
+          label: {
+            show: true,
+            position: "right",
+            color: "#c3ccd4",
+            fontFamily: "DM Mono",
+            fontSize: 10,
+            formatter: "{c}%",
+          },
+          data: rows.map(([, value]) => ({
+            value: Number(value.toFixed(1)),
+            itemStyle: {
+              color:
+                value >= 90 ? "#ff7b72" : value >= 70 ? "#f2d98a" : "#4ae3a2",
+              borderRadius: 999,
+            },
+          })),
+        },
+      ],
+    });
+    const resize = () => chart.resize();
+    window.addEventListener("resize", resize);
+    return () => {
+      window.removeEventListener("resize", resize);
+      chart.dispose();
+    };
+  }, [deviceQuery.data, summaryQuery.data]);
+
+  useEffect(() => {
     const element = bandwidthChartElement.current;
     const bandwidth = bandwidthQuery.data;
     if (!element || !bandwidth) return;
@@ -413,7 +665,7 @@ function DeviceDetailV1({
         yAxisIndex: axis as number,
         data: (points as DeviceBandwidth["in_bits_per_second"]).map((point) => [
           point.t * 1000,
-          axis === 0 ? point.value / 1_000_000 : point.value,
+          point.value == null ? null : axis === 0 ? point.value / 1_000_000 : point.value,
         ]),
       })),
     });
@@ -465,7 +717,7 @@ function DeviceDetailV1({
           showSymbol: false,
           data: selectedMetrics.in_bits_per_second.map((point) => [
             point.t * 1000,
-            point.value / 1_000_000,
+            point.value == null ? null : point.value / 1_000_000,
           ]),
         },
         {
@@ -474,7 +726,7 @@ function DeviceDetailV1({
           showSymbol: false,
           data: selectedMetrics.out_bits_per_second.map((point) => [
             point.t * 1000,
-            point.value / 1_000_000,
+            point.value == null ? null : point.value / 1_000_000,
           ]),
         },
         {
@@ -648,7 +900,12 @@ function DeviceDetailV1({
             "Availability",
             liveState === "online" ? "Up" : liveState === "offline" ? "Down" : "No data",
           ],
-          ["CPU", device?.cpu_usage_percent == null ? "—" : `${device.cpu_usage_percent}%`],
+          [
+            "CPU",
+            device?.cpu_usage_percent == null
+              ? "—"
+              : `${Number(device.cpu_usage_percent.toFixed(1))}%`,
+          ],
           ["Memory", memoryUsage],
           [
             "In / out",
@@ -701,8 +958,39 @@ function DeviceDetailV1({
     );
   }
 
+  const rangeLabel = REGISTRY_RANGE_OPTIONS.find((r) => r.hours === rangeHours)?.label ?? "24 hours";
+
+  // Map metric queries to metric configs
+  const metricData = METRICS.map((metric, index) => ({
+    metric,
+    data: metricQueries[index].data,
+    isLoading: metricQueries[index].isLoading,
+    error: metricQueries[index].error,
+  }));
+  const graphsUpdating =
+    metricQueries.some((query) => query.isFetching) ||
+    metricsQuery.isFetching ||
+    interfacesQuery.isFetching ||
+    summaryQuery.isFetching ||
+    linkMetricsQuery.isFetching ||
+    bandwidthQuery.isFetching;
+  const graphStatus = graphsUpdating
+    ? "Updating graphs"
+    : liveConnection === "live"
+      ? "Live updates"
+      : "Auto-refresh";
+
   return (
-    <section className="page-section">
+    <ErrorBoundary
+      fallback={
+        <section className="page-section">
+          <p className="banner banner-error" role="alert">
+            Failed to load device detail. Check console for details.
+          </p>
+        </section>
+      }
+    >
+      <section className="page-section">
       <div className="page-heading">
         <div>
           <p className="eyebrow">
@@ -736,64 +1024,59 @@ function DeviceDetailV1({
         </div>
       </div>
 
-      <div className="detail-grid">
-        {healthTiles.map(([label, value]) => (
-          <article className="service-card detail-card" key={label}>
-            <span className="detail-label">{label}</span>
-            <span className="mono">{value}</span>
-          </article>
-        ))}
-        <article className="service-card detail-card">
-          <span className="detail-label">Collector</span>
-          <span className={`collector-badge collector-${device.collector}`}>
-            {formatCollector(device.collector)}
+      <div className="metric-grid-section">
+        <div className="graph-controls">
+          <RangeSelector onChange={handleRangeChange} />
+          <span
+            className={`graph-live-status${graphsUpdating ? " is-updating" : liveConnection === "live" ? "" : " is-connecting"}`}
+            role="status"
+          >
+            <span className="graph-live-dot" />
+            {graphStatus}
           </span>
-        </article>
-        <article className="service-card detail-card">
-          <span className="detail-label">
-            {showLoss ? "Latency / loss" : "Latency"}
-          </span>
-          <span className="mono">
-            {formatLatency(latestLatency)}
-            {showLoss &&
-              ` · ${latestLoss == null ? "—" : `${latestLoss.toFixed(1)}%`}`}
-          </span>
-        </article>
-        <article className="service-card detail-card">
-          <span className="detail-label">Vendor / model</span>
-          <span className="mono">
-            {[device.vendor, device.model].filter(Boolean).join(" · ") || "—"}
-          </span>
-        </article>
-        <article className="service-card detail-card">
-          <span className="detail-label">Serial / software</span>
-          <span className="mono">
-            {[device.serial_number, device.os_version]
-              .filter(Boolean)
-              .join(" · ") || "—"}
-          </span>
-        </article>
-        <article className="service-card detail-card">
-          <span className="detail-label">Monitoring profile</span>
-          <span className="mono">
-            {device.profile ?? (device.basic_metrics_only ? "None (basic metrics only)" : "None")}
-            {device.profile_pinned ? " (pinned)" : ""}
-          </span>
-        </article>
-        <article className="service-card detail-card">
-          <span className="detail-label">Check settings</span>
-          <span className="mono">
-            {device.ping_count} pings / {device.ping_timeout_seconds}s
-          </span>
-        </article>
-        {device.device_type !== "switch" && (
-          <article className="service-card detail-card">
-            <span className="detail-label">Voltage</span>
-            <span className="mono">
-              {device.voltage_volts == null ? "—" : `${device.voltage_volts} V`}
-            </span>
-          </article>
-        )}
+        </div>
+        <div className="metric-tiles-grid">
+          {metricData.map(({ metric, data, isLoading, error }) => (
+            <MetricGraphTile
+              key={metric.key}
+              metric={metric}
+              data={data ?? null}
+              isLoading={isLoading}
+              error={error as Error | null}
+              rangeLabel={rangeLabel}
+            />
+          ))}
+          {hostMetricsQuery.data?.available && (
+            <MetricGraphTile
+              metric={HOST_CPU_TEMPERATURE_METRIC}
+              data={{
+                metric_key: "host_cpu_temperature",
+                unit: "°C",
+                step_seconds: hostMetricsQuery.data.step_seconds ?? 300,
+                range_seconds:
+                  hostMetricsQuery.data.range_seconds ?? rangeHours * 3600,
+                current:
+                  hostMetricsQuery.data.cpu_temperature_celsius ?? null,
+                points: hostMetricsQuery.data.cpu_history ?? [],
+                observed_at: hostMetricsQuery.data.last_read_at ?? null,
+                stale: false,
+              }}
+              isLoading={hostMetricsQuery.isLoading}
+              error={hostMetricsQuery.error as Error | null}
+              rangeLabel={rangeLabel}
+            />
+          )}
+        </div>
+        <DeviceFactsPanel device={device} />
+        <HostSensorsPanel metrics={hostMetricsQuery.data ?? { available: false }} />
+        <NotCollectedList
+          device={device}
+          hostTemperatureCelsius={
+            hostMetricsQuery.data?.available
+              ? hostMetricsQuery.data.cpu_temperature_celsius
+              : null
+          }
+        />
       </div>
 
       {device.basic_metrics_only && (
@@ -818,19 +1101,6 @@ function DeviceDetailV1({
 
       <div className="section-heading chart-heading">
         <h2>Device bandwidth</h2>
-        <label className="range-picker">
-          Range
-          <select
-            value={rangeHours}
-            onChange={(event) =>
-              setRangeHours(Number(event.target.value) as typeof rangeHours)
-            }
-          >
-            {RANGE_OPTIONS.map((option) => (
-              <option value={option.hours} key={option.hours}>{option.label}</option>
-            ))}
-          </select>
-        </label>
       </div>
       {bandwidthQuery.error ? (
         <p className="banner banner-error">
@@ -1104,6 +1374,7 @@ function DeviceDetailV1({
         {device.active ? "Polling enabled" : "Polling paused"}
       </p>
     </section>
+    </ErrorBoundary>
   );
 }
 

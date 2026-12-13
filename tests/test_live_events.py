@@ -8,8 +8,9 @@ import pytest
 from app import worker
 from app.api.routes import alerts as alerts_module
 from app.api.routes.alerts import _ws_matches
+from app.collectors.base import CollectionResult, HealthData
 from app.main import app
-from app.models import Device, Site
+from app.models import Device, DeviceCheckType, Site
 from app.worker import PingResult, _publish_device_status, save_interface_telemetry
 from conftest import TEST_ADMIN_TOKEN
 from starlette.testclient import TestClient
@@ -151,6 +152,55 @@ async def test_device_status_publishes_only_on_transition(
     assert published[1][1]["up"] is False
     assert published[1][1]["latency_ms"] is None
     assert published[1][1]["packet_loss_percent"] == 100.0
+
+
+async def test_poll_completion_publishes_metrics_event(
+    session, monkeypatch: pytest.MonkeyPatch
+):
+    published: list[tuple[str, dict]] = []
+
+    async def fake_publish(event_type: str, payload: dict) -> None:
+        published.append((event_type, payload))
+
+    async def fake_ping(address: str, count: int, timeout: float) -> PingResult:
+        return PingResult(is_alive=True, avg_rtt=0.01, packet_loss=0.0)
+
+    async def fake_collect(_device):
+        return CollectionResult(
+            health=HealthData(cpu_usage_percent=23, memory_used_bytes=600)
+        )
+
+    monkeypatch.setattr(worker.events, "publish_event", fake_publish)
+    monkeypatch.setattr(worker, "collect_telemetry", fake_collect)
+    worker._last_device_status.clear()
+    site = Site(code="LIVE", name="Live graph test")
+    session.add(site)
+    await session.flush()
+    device = Device(
+        site_id=site.id,
+        site=site,
+        name="live-graph-device",
+        mgmt_ip="192.0.2.20",
+        poll_interval_seconds=30,
+        check_type=DeviceCheckType.SNMP,
+    )
+    session.add(device)
+    await session.commit()
+
+    result = await worker.poll_device(session, device, fake_ping)
+
+    assert result.is_alive is True
+    health_events = [payload for kind, payload in published if kind == "device_health"]
+    assert len(health_events) == 1
+    assert health_events[0]["cpu_usage_percent"] == 23
+    assert health_events[0]["memory_used_bytes"] == 600
+    metrics_events = [payload for kind, payload in published if kind == "device_metrics"]
+    assert len(metrics_events) == 1
+    assert metrics_events[0]["device_id"] == str(device.public_id)
+    assert metrics_events[0]["device"] == device.name
+    assert metrics_events[0]["site"] == site.code
+    assert metrics_events[0]["up"] is True
+    assert device.last_seen_at is not None
 
 
 async def test_interface_telemetry_publishes_admin_or_oper_changes(

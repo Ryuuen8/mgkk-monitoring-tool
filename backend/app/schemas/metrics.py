@@ -9,7 +9,7 @@ class MetricPoint(BaseModel):
     """One sample: unix timestamp (seconds) and value."""
 
     t: float
-    value: float
+    value: float | None
 
 
 class DeviceStatusRead(BaseModel):
@@ -35,3 +35,16 @@ class DeviceMetrics(BaseModel):
     latency: list[MetricPoint]
     uptime: list[MetricPoint]
     packet_loss: list[MetricPoint]
+
+
+class DeviceMetricResponse(BaseModel):
+    """Generic response for a single device metric."""
+
+    metric_key: str
+    unit: str
+    step_seconds: int
+    range_seconds: int
+    current: float | None
+    points: list[MetricPoint]
+    observed_at: datetime | None = None
+    stale: bool = False

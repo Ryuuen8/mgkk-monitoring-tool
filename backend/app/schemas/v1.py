@@ -168,6 +168,15 @@ class DeviceMetricSeries(BaseModel):
     packet_loss_percent: list[MetricPoint]
 
 
+class DeviceHealthSeries(BaseModel):
+    device_id: UUID
+    range_seconds: int
+    step_seconds: int
+    cpu_usage_percent: list[MetricPoint]
+    memory_utilization_percent: list[MetricPoint]
+    temperature_celsius: list[MetricPoint]
+
+
 class DeviceV1Status(BaseModel):
     device_id: UUID
     name: str
@@ -175,6 +184,28 @@ class DeviceV1Status(BaseModel):
     latency_ms: float | None
     packet_loss_percent: float | None
     last_seen_at: datetime | None
+
+
+class DeviceHostSensor(BaseModel):
+    hardware: str
+    sensor: str
+    value_celsius: float
+
+
+class DeviceHostMetrics(BaseModel):
+    """LibreHardwareMonitor readings for a device that is also this host."""
+
+    available: bool
+    hostname: str | None = None
+    cpu_temperature_celsius: float | None = None
+    cpu_hardware: str | None = None
+    cpu_sensor: str | None = None
+    reader_ok: bool | None = None
+    last_read_at: datetime | None = None
+    sensors: list[DeviceHostSensor] = Field(default_factory=list)
+    range_seconds: int | None = None
+    step_seconds: int | None = None
+    cpu_history: list[MetricPoint] = Field(default_factory=list)
 
 
 class ErrorResponse(BaseModel):
@@ -229,6 +260,7 @@ class InterfaceConnectivityV1Read(BaseModel):
 class TopologyNodeV1Read(BaseModel):
     device_id: UUID
     name: str
+    hostname: str | None = None
     site: str
     device_type: DeviceType
     up: bool | None

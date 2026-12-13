@@ -39,8 +39,9 @@ afterEach(() => {
 describe("useLiveEvents", () => {
   it("forwards events, ignores heartbeats, and reconnects after a drop", () => {
     const handler = vi.fn();
-    const { unmount } = renderHook(() => useLiveEvents(handler));
+    const { result, unmount } = renderHook(() => useLiveEvents(handler));
 
+    expect(result.current).toBe("connecting");
     expect(FakeSocket.instances).toHaveLength(1);
     expect(FakeSocket.instances[0].url).toContain("/api/v1/ws/events");
     expect(FakeSocket.instances[0].protocols).toEqual(["bearer", "token-1"]);
@@ -57,8 +58,10 @@ describe("useLiveEvents", () => {
     });
     expect(handler).toHaveBeenCalledTimes(1);
     expect(handler).toHaveBeenCalledWith({ type: "device_status", up: false });
+    expect(result.current).toBe("live");
 
     act(() => FakeSocket.instances[0].onclose?.());
+    expect(result.current).toBe("connecting");
     expect(FakeSocket.instances).toHaveLength(1);
     act(() => vi.advanceTimersByTime(1_999));
     expect(FakeSocket.instances).toHaveLength(1);

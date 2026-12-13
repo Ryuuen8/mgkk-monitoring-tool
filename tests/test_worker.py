@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from app.collectors.base import CollectionResult
+from app.collectors.base import CollectionResult, HealthData
 from app.models import (
     CollectorType,
     CredentialProfile,
@@ -595,6 +595,25 @@ async def test_profile_declared_collector_runs_only_that_plugin(monkeypatch):
     assert result.system.name == "plugin"
 
 
+def test_device_telemetry_removes_unavailable_health_gauges():
+    device = SimpleNamespace(name="stale-health", site=SimpleNamespace(code="LAB"))
+    _publish_device_telemetry(
+        device,
+        CollectionResult(
+            health=HealthData(cpu_usage_percent=32, memory_used_bytes=400)
+        ),
+    )
+    _publish_device_telemetry(
+        device,
+        CollectionResult(health=HealthData(memory_used_bytes=450)),
+    )
+
+    _, _, gauges = telemetry.snapshot()
+    assert gauges["device_cpu_usage_percent"] == {}
+    assert gauges["device_memory_used_bytes"][(device.name, "LAB")] == 450
+    telemetry.remove_device(device.name, "LAB")
+
+
 async def test_snmp_telemetry_failure_publishes_snmp_up_zero(session, monkeypatch):
     from app import worker
     from app.telemetry import telemetry
@@ -626,12 +645,21 @@ async def test_snmp_telemetry_failure_publishes_snmp_up_zero(session, monkeypatc
 
     monkeypatch.setattr(worker, "snmp_check", fake_snmp_check)
     monkeypatch.setattr(worker, "collect_telemetry", fake_collect)
+    telemetry.set_device_gauge(
+        "device_cpu_usage_percent", device.name, site.code, 44
+    )
+    telemetry.set_device_gauge(
+        "device_memory_used_bytes", device.name, site.code, 900
+    )
 
     result = await poll_device(session, device)
 
     assert result.is_alive is True
     _, _, device_gauges = telemetry.snapshot()
     assert device_gauges["snmp_up"][(device.name, site.code)] == 0
+    assert device_gauges["device_cpu_usage_percent"] == {}
+    assert device_gauges["device_memory_used_bytes"] == {}
+    telemetry.remove_device(device.name, site.code)
 
 
 async def test_pinger_exception_marks_device_down(session):

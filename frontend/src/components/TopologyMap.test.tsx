@@ -3,6 +3,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import TopologyMap from "./TopologyMap";
+import { detectIconType } from "./topologyIcons";
 import { api, type Topology } from "../api/client";
 
 const add = vi.fn();
@@ -101,6 +102,20 @@ afterEach(() => {
 });
 
 describe("TopologyMap", () => {
+  it("auto-detects the icon from the device name before the saved role", () => {
+    expect(detectIconType("PC12", null, "access_point")).toBe("other");
+    expect(detectIconType("Bryan", null, "other")).toBe("other");
+    expect(detectIconType("NOAH'S ARK", null, "router")).toBe("router");
+    expect(detectIconType("core-sw", null, "other")).toBe("switch");
+    expect(detectIconType("edge-rtr", null, "other")).toBe("router");
+    expect(detectIconType("fw01", null, "other")).toBe("firewall");
+    expect(detectIconType("srv01", null, "other")).toBe("server");
+    expect(detectIconType("ap-3", null, "other")).toBe("access_point");
+    expect(detectIconType("mystery", null, "other")).toBe("other");
+    expect(detectIconType("mystery", null, "nonsense")).toBe("other");
+    expect(detectIconType("mystery", "srv01", "other")).toBe("server");
+  });
+
   it("colours nodes by status and links by utilization", async () => {
     const onOpenDevice = vi.fn();
     getMock.mockResolvedValue({ data: topology });

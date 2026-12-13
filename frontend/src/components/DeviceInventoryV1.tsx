@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   api,
@@ -16,7 +16,7 @@ import {
 } from "../api/client";
 import { useLiveEvents } from "../hooks/useLiveEvents";
 
-const PAGE_SIZE = 25;
+const PAGE_SIZE = 8;
 
 type Props = {
   refreshToken: number;
@@ -39,7 +39,10 @@ function DeviceInventoryV1({
   const [query, setQuery] = useState("");
   const [collectorFilter, setCollectorFilter] = useState<CollectorV1 | "">("");
   const [osFilter, setOsFilter] = useState<OsFamily | "">("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "up" | "down">("all");
   const [page, setPage] = useState(0);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<DeviceV1 | null>(null);
   const queryClient = useQueryClient();
 
   useLiveEvents((event) => {
@@ -47,20 +50,17 @@ function DeviceInventoryV1({
     const deviceId = event.device_id;
     queryClient.setQueryData<Record<string, DeviceV1Status>>(
       ["v1-device-status"],
-      (previous) => {
-        const existing = previous?.[deviceId];
-        return {
-          ...previous,
-          [deviceId]: {
-            device_id: deviceId,
-            name: event.device ?? existing?.name ?? "",
-            up: Boolean(event.up),
-            latency_ms: event.latency_ms ?? null,
-            packet_loss_percent: event.packet_loss_percent ?? null,
-            last_seen_at: event.timestamp ?? existing?.last_seen_at ?? null,
-          },
-        };
-      },
+      (previous) => ({
+        ...previous,
+        [deviceId]: {
+          device_id: deviceId,
+          name: event.device ?? previous?.[deviceId]?.name ?? "",
+          up: Boolean(event.up),
+          latency_ms: event.latency_ms ?? null,
+          packet_loss_percent: event.packet_loss_percent ?? null,
+          last_seen_at: event.timestamp ?? previous?.[deviceId]?.last_seen_at ?? null,
+        },
+      }),
     );
   });
 
@@ -73,14 +73,7 @@ function DeviceInventoryV1({
   }, [search]);
 
   const devicesQuery = useQuery({
-    queryKey: [
-      "v1-devices",
-      refreshToken,
-      page,
-      query,
-      collectorFilter,
-      osFilter,
-    ],
+    queryKey: ["v1-devices", refreshToken, page, query, collectorFilter, osFilter],
     queryFn: async () => {
       const [devices, sites] = await Promise.all([
         api.GET("/api/v1/devices", {
@@ -108,6 +101,7 @@ function DeviceInventoryV1({
     },
     placeholderData: (previous) => previous,
   });
+
   const statusQuery = useQuery({
     queryKey: ["v1-device-status"],
     queryFn: async () => {
@@ -120,16 +114,40 @@ function DeviceInventoryV1({
     refetchInterval: 10_000,
   });
 
+  const devices = useMemo(() => devicesQuery.data?.devices ?? [], [devicesQuery.data]);
+  const total = devicesQuery.data?.total ?? 0;
+  const sites = devicesQuery.data?.sites ?? {};
+  const statusMap = useMemo(() => statusQuery.data ?? {}, [statusQuery.data]);
+
+  const filtered = useMemo(() => {
+    if (statusFilter === "all") return devices;
+    return devices.filter((d) => {
+      const s = statusMap[d.id];
+      const up = s?.up;
+      return statusFilter === "up" ? up === true : up === false;
+    });
+  }, [devices, statusMap, statusFilter]);
+
+  const downDevices = filtered.filter((d) => statusMap[d.id]?.up === false);
+  const upDevices = filtered.filter((d) => statusMap[d.id]?.up !== false);
+
+  const selected = devices.find((d) => d.id === selectedId) ?? null;
+
+  const upCount = Object.values(statusMap).filter((s) => s.up === true).length;
+  const downCount = Object.values(statusMap).filter((s) => s.up === false).length;
+  const avgLatency =
+    Object.values(statusMap)
+      .filter((s) => s.up === true && s.latency_ms != null)
+      .reduce((acc, s, _, arr) => acc + (s.latency_ms ?? 0) / arr.length, 0) || null;
+
   const removeDevice = async (device: DeviceV1) => {
-    if (!window.confirm(`Delete ${device.name}? This cannot be undone.`)) return;
     try {
       const response = await api.DELETE("/api/v1/devices/{device_id}", {
         params: { path: { device_id: device.id } },
       });
-      if (response.error) {
-        window.alert(errorMessage(response.error));
-        return;
-      }
+      if (response.error) throw new Error(errorMessage(response.error));
+      setConfirmDelete(null);
+      setSelectedId(null);
       setPage(0);
       onDeleted();
     } catch (reason: unknown) {
@@ -137,12 +155,59 @@ function DeviceInventoryV1({
     }
   };
 
-  const devices = devicesQuery.data?.devices ?? [];
-  const total = devicesQuery.data?.total ?? 0;
-  const sites = devicesQuery.data?.sites ?? {};
-  const hasFilters = Boolean(query || collectorFilter || osFilter);
-  const firstRow = total === 0 ? 0 : page * PAGE_SIZE + 1;
-  const lastRow = Math.min((page + 1) * PAGE_SIZE, total);
+  const renderRow = (device: DeviceV1) => {
+    const status = statusMap[device.id];
+    const state =
+      status?.up == null ? "unknown" : status.up ? "online" : "offline";
+    const isSelected = selectedId === device.id;
+    return (
+      <tr
+        key={device.id}
+        tabIndex={0}
+        className={isSelected ? "selected-row" : ""}
+        onClick={() => setSelectedId(device.id)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") setSelectedId(device.id);
+        }}
+        aria-selected={isSelected}
+      >
+        <td>
+          <span className={`status status-${state}`}>
+            <span className="status-dot" aria-hidden="true" />
+            <span className="sr-only">{state === "online" ? "Up" : "Down"}</span>
+          </span>
+        </td>
+        <td>
+          <span className="device-name">{device.name}</span>
+          <span className="device-host">
+            {formatCollector(device.collector)} · {formatOsFamily(device.os_family)} ·{" "}
+            {sites[device.site_id]?.name ?? device.site_id}
+          </span>
+        </td>
+        <td className="mono">{device.ip_address}</td>
+        <td className="mono">{formatLatency(status?.latency_ms)}</td>
+        <td className="mono">
+          {showsPacketLoss(device.check_type) && status?.packet_loss_percent != null
+            ? `${status.packet_loss_percent.toFixed(1)}%`
+            : "—"}
+        </td>
+      </tr>
+    );
+  };
+
+  const renderGroup = (title: string, items: DeviceV1[]) => {
+    if (items.length === 0) return null;
+    return (
+      <>
+        <tr className="group-header">
+          <td colSpan={5}>
+            <strong>{title}</strong>
+          </td>
+        </tr>
+        {items.map(renderRow)}
+      </>
+    );
+  };
 
   return (
     <section className="page-section" aria-labelledby="devices-title">
@@ -164,31 +229,67 @@ function DeviceInventoryV1({
       </div>
 
       {devicesQuery.error && (
-        <p className="banner banner-error">
-          {errorMessage(devicesQuery.error)}
-        </p>
+        <p className="banner banner-error">{errorMessage(devicesQuery.error)}</p>
       )}
-      {statusQuery.error && (
-        <p className="banner banner-error">
-          Live status unavailable: {errorMessage(statusQuery.error)}
-        </p>
-      )}
+
+      <div className="summary-tiles">
+        <div className="summary-tile">
+          <span className="summary-label">Devices</span>
+          <span className="summary-value">{total}</span>
+        </div>
+        <div className="summary-tile">
+          <span className="summary-label">Up</span>
+          <span className="summary-value">{upCount}</span>
+        </div>
+        <div className="summary-tile">
+          <span className="summary-label">Down</span>
+          <span className="summary-value">{downCount}</span>
+        </div>
+        <div className="summary-tile">
+          <span className="summary-label">Avg latency (up)</span>
+          <span className="summary-value">
+            {avgLatency == null ? "—" : `${avgLatency.toFixed(1)} ms`}
+          </span>
+        </div>
+      </div>
 
       <div className="inventory-filters">
         <label>
           Search
           <input
             value={search}
-            onChange={(event) => setSearch(event.target.value)}
+            onChange={(e) => setSearch(e.target.value)}
             placeholder="Name, IP, vendor or model"
           />
         </label>
+        <div className="status-buttons">
+          {(["all", "down", "up"] as const).map((s) => {
+            const count =
+              s === "all"
+                ? devices.length
+                : s === "down"
+                  ? downCount
+                  : upCount;
+            return (
+              <button
+                key={s}
+                className={`button ${statusFilter === s ? "button-primary" : ""}`}
+                onClick={() => {
+                  setStatusFilter(s);
+                  setPage(0);
+                }}
+              >
+                {s === "all" ? "All" : s === "down" ? "Down" : "Up"} · {count}
+              </button>
+            );
+          })}
+        </div>
         <label>
           Collector
           <select
             value={collectorFilter}
-            onChange={(event) => {
-              setCollectorFilter(event.target.value as CollectorV1 | "");
+            onChange={(e) => {
+              setCollectorFilter(e.target.value as CollectorV1 | "");
               setPage(0);
             }}
           >
@@ -202,8 +303,8 @@ function DeviceInventoryV1({
           OS family
           <select
             value={osFilter}
-            onChange={(event) => {
-              setOsFilter(event.target.value as OsFamily | "");
+            onChange={(e) => {
+              setOsFilter(e.target.value as OsFamily | "");
               setPage(0);
             }}
           >
@@ -217,158 +318,142 @@ function DeviceInventoryV1({
         </label>
       </div>
 
-      {devicesQuery.isPending ? (
-        <p className="muted">Loading devices…</p>
-      ) : total === 0 && !hasFilters ? (
-        <div className="empty-state">
-          <h2>No devices yet</h2>
-          <p>
-            {canManage
-              ? "Add a device to start monitoring its reachability."
-              : "No devices have been added yet. Ask an operator to register one."}
-          </p>
-          {canManage && (
-            <button className="button button-primary" onClick={onAdd}>
-              Add device
-            </button>
+      <div className="inventory-layout">
+        <div className="inventory-list">
+          {devicesQuery.isPending ? (
+            <p className="muted">Loading devices…</p>
+          ) : filtered.length === 0 ? (
+            <p className="muted">No devices match the current filters.</p>
+          ) : (
+            <>
+              <div className="table-wrap">
+                <table className="device-table">
+                  <thead>
+                    <tr>
+                      <th aria-label="Status" />
+                      <th>Device</th>
+                      <th>IP address</th>
+                      <th>Latency</th>
+                      <th>Packet loss</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {renderGroup("Needs attention", downDevices)}
+                    {renderGroup("Up", upDevices)}
+                  </tbody>
+                </table>
+              </div>
+              <div className="pagination">
+                <span className="muted">
+                  {total === 0 ? 0 : page * PAGE_SIZE + 1}–
+                  {Math.min((page + 1) * PAGE_SIZE, total)} of {total}
+                  {devicesQuery.isFetching ? " · updating" : ""}
+                </span>
+                <div className="pagination-actions">
+                  <button
+                    className="button"
+                    disabled={page === 0}
+                    onClick={() => setPage((c) => Math.max(0, c - 1))}
+                  >
+                    Previous
+                  </button>
+                  <button
+                    className="button"
+                    disabled={page * PAGE_SIZE + PAGE_SIZE >= total}
+                    onClick={() => setPage((c) => c + 1)}
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            </>
           )}
         </div>
-      ) : total === 0 ? (
-        <p className="muted">No devices match the current filters.</p>
-      ) : (
-        <>
-          <div className="table-wrap">
-            <table className="device-table">
-              <thead>
-                <tr>
-                  <th>Device</th>
-                  <th>Site</th>
-                  <th>Collector</th>
-                  <th>IP address</th>
-                  <th>Status</th>
-                  <th>Latency</th>
-                  <th>Packet loss</th>
-                  <th aria-label="Actions" />
-                </tr>
-              </thead>
-              <tbody>
-                {devices.map((device) => {
-                  const status = statusQuery.data?.[device.id];
-                  const state =
-                    status?.up == null
-                      ? "unknown"
-                      : status.up
-                        ? "online"
-                        : "offline";
-                  return (
-                    <tr key={device.id}>
-                      <td>
-                        <button
-                          className="link-button device-name"
-                          onClick={() => onOpen(device.id)}
-                        >
-                          {device.name}
-                        </button>
-                        {(device.vendor ||
-                          device.os_family ||
-                          device.profile) && (
-                          <span className="device-host">
-                            {[
-                              device.vendor ?? device.model,
-                              device.os_family
-                                ? formatOsFamily(device.os_family)
-                                : null,
-                              device.profile,
-                            ]
-                              .filter(Boolean)
-                              .join(" · ")}
-                          </span>
-                        )}
-                      </td>
-                      <td>{sites[device.site_id]?.name ?? device.site_id}</td>
-                      <td>
-                        <span
-                          className={`collector-badge collector-${device.collector}`}
-                        >
-                          {formatCollector(device.collector)}
-                        </span>
-                      </td>
-                      <td className="mono">{device.ip_address}</td>
-                      <td>
-                        <span className={`status status-${state}`}>
-                          <span className="status-dot" />
-                          {state === "online"
-                            ? "Up"
-                            : state === "offline"
-                              ? "Down"
-                              : "No data"}
-                        </span>
-                        {!device.active && <span className="tag">paused</span>}
-                      </td>
-                      <td className="mono">
-                        {formatLatency(status?.latency_ms)}
-                      </td>
-                      <td className="mono">
-                        {showsPacketLoss(device.check_type) &&
-                        status?.packet_loss_percent != null
-                          ? `${status.packet_loss_percent.toFixed(1)}%`
-                          : "—"}
-                      </td>
-                      <td>
-                        <div className="row-actions">
-                          <button
-                            className="link-button"
-                            onClick={() => onOpen(device.id)}
-                          >
-                            Open
-                          </button>
-                          {canManage && (
-                            <>
-                              <button
-                                className="link-button"
-                                onClick={() => onEdit(device.id)}
-                              >
-                                Edit
-                              </button>
-                              <button
-                                className="link-button link-danger"
-                                onClick={() => void removeDevice(device)}
-                              >
-                                Delete
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          <div className="pagination">
-            <span className="muted">
-              {firstRow}–{lastRow} of {total}
-              {devicesQuery.isFetching ? " · updating" : ""}
-            </span>
-            <div className="pagination-actions">
-              <button
-                className="button"
-                disabled={page === 0}
-                onClick={() => setPage((current) => Math.max(0, current - 1))}
-              >
-                Previous
+
+        <aside className="detail-panel">
+          {selected ? (
+            <>
+              <h2>{selected.name}</h2>
+              <p className="mono">{selected.ip_address}</p>
+              <dl className="detail-list">
+                <div>
+                  <dt>Status</dt>
+                  <dd>
+                    {statusMap[selected.id]?.up === true
+                      ? "Up"
+                      : statusMap[selected.id]?.up === false
+                        ? "Down"
+                        : "No data"}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Site</dt>
+                  <dd>{sites[selected.site_id]?.name ?? selected.site_id}</dd>
+                </div>
+                <div>
+                  <dt>Platform</dt>
+                  <dd>{formatOsFamily(selected.os_family)}</dd>
+                </div>
+                <div>
+                  <dt>Collector</dt>
+                  <dd>{formatCollector(selected.collector)}</dd>
+                </div>
+                <div>
+                  <dt>Profile</dt>
+                  <dd>{selected.profile ?? "None"}</dd>
+                </div>
+                <div>
+                  <dt>Packet loss</dt>
+                  <dd>
+                    {statusMap[selected.id]?.packet_loss_percent != null
+                      ? `${statusMap[selected.id]!.packet_loss_percent!.toFixed(1)}%`
+                      : "—"}
+                  </dd>
+                </div>
+              </dl>
+              <div className="row-actions" style={{ marginTop: 16 }}>
+                <button className="button button-primary" onClick={() => onOpen(selected.id)}>
+                  Open
+                </button>
+                {canManage && (
+                  <button className="button" onClick={() => onEdit(selected.id)}>
+                    Edit
+                  </button>
+                )}
+                {canManage && (
+                  <button
+                    className="button link-danger"
+                    onClick={() => setConfirmDelete(selected)}
+                  >
+                    Delete
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            <p className="muted">Select a device to see details.</p>
+          )}
+        </aside>
+      </div>
+
+      {confirmDelete && (
+        <div className="dialog-backdrop">
+          <div className="device-dialog">
+            <h2>Delete {confirmDelete.name}?</h2>
+            <p>This cannot be undone.</p>
+            <div className="row-actions">
+              <button className="button" onClick={() => setConfirmDelete(null)}>
+                Cancel
               </button>
               <button
-                className="button"
-                disabled={lastRow >= total}
-                onClick={() => setPage((current) => current + 1)}
+                className="button button-primary"
+                onClick={() => void removeDevice(confirmDelete)}
               >
-                Next
+                Delete
               </button>
             </div>
           </div>
-        </>
+        </div>
       )}
     </section>
   );

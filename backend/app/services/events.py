@@ -45,7 +45,7 @@ async def close_redis() -> None:
 
 
 async def publish_event(event_type: str, payload: dict[str, Any]) -> None:
-    """Publish a low-cardinality state-change event (best effort)."""
+    """Publish a low-cardinality monitoring event (best effort)."""
     if not _redis_url():
         logger.debug("REDIS_URL is unset; dropping %s event", event_type)
         return

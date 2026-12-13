@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getAccessToken } from "../auth/token";
 
 export type LiveEvent = {
@@ -13,6 +13,19 @@ export type LiveEvent = {
   interface?: string;
   admin_status?: number | null;
   oper_status?: number | null;
+  cpu_usage_percent?: number | null;
+  memory_used_bytes?: number | null;
+  memory_total_bytes?: number | null;
+  disk_used_bytes?: number | null;
+  disk_total_bytes?: number | null;
+  temperature_celsius?: number | null;
+  voltage_volts?: number | null;
+  fan_speed_rpm?: number | null;
+  fans_ok?: boolean | null;
+  power_supplies_ok?: boolean | null;
+  power_supplies_total?: number | null;
+  power_supplies_failed?: number | null;
+  uptime_seconds?: number | null;
   severity?: number | string;
   event_type?: string;
   alertname?: string;
@@ -24,14 +37,17 @@ export type LiveEvent = {
 
 type Handler = (event: LiveEvent) => void;
 
+export type LiveConnectionState = "connecting" | "live";
+
 function eventUrl(): string {
   const protocol = window.location.protocol === "https:" ? "wss" : "ws";
   return `${protocol}://${window.location.host}/api/v1/ws/events`;
 }
 
 /** Subscribe to `/api/v1/ws/events` with reconnect and a stable callback. */
-export function useLiveEvents(handler: Handler): void {
+export function useLiveEvents(handler: Handler): LiveConnectionState {
   const handlerRef = useRef(handler);
+  const [connection, setConnection] = useState<LiveConnectionState>("connecting");
   handlerRef.current = handler;
 
   useEffect(() => {
@@ -48,6 +64,7 @@ export function useLiveEvents(handler: Handler): void {
       );
       socket.onopen = () => {
         attempt = 0;
+        setConnection("live");
       };
       socket.onmessage = (message) => {
         try {
@@ -59,6 +76,7 @@ export function useLiveEvents(handler: Handler): void {
       };
       socket.onclose = () => {
         if (closed) return;
+        setConnection("connecting");
         attempt += 1;
         retry = window.setTimeout(
           connect,
@@ -74,4 +92,6 @@ export function useLiveEvents(handler: Handler): void {
       socket?.close();
     };
   }, []);
+
+  return connection;
 }

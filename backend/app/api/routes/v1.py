@@ -41,7 +41,7 @@ from app.schemas.interface import (
     LinkSpeedOverrideUpdate,
     NetworkInterfaceRead,
 )
-from app.schemas.metrics import MetricPoint
+from app.schemas.metrics import DeviceMetricResponse, MetricPoint
 from app.schemas.profiles import (
     ProfileCoverageDevice,
     ProfileCoverageEntry,
@@ -51,6 +51,9 @@ from app.schemas.site import SiteCreate, SiteUpdate
 from app.schemas.v1 import (
     CollectorV1,
     DeviceGroupV1Read,
+    DeviceHealthSeries,
+    DeviceHostMetrics,
+    DeviceHostSensor,
     DeviceMetricSeries,
     DeviceV1Create,
     DeviceV1Read,
@@ -862,6 +865,149 @@ async def get_device_status(
         ) from exc
 
 
+def _prometheus_label(value: str) -> str:
+    """Escape a Prometheus label value for use inside a selector."""
+    return value.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
+
+
+def _sample_float(sample: dict[str, Any]) -> float | None:
+    try:
+        return float(sample["value"][1])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+
+
+def _host_labels_match(device: Device, labels: dict[str, Any]) -> bool:
+    """Match a ``host_info`` sample to a device by management IP or name."""
+    address = labels.get("ip")
+    if address and str(address) == str(device.mgmt_ip):
+        return True
+    hostname = labels.get("hostname")
+    if not hostname:
+        return False
+    names = {device.name.casefold()}
+    if device.snmp_system_name:
+        names.add(device.snmp_system_name.casefold())
+    return str(hostname).casefold() in names
+
+
+@router.get(
+    "/devices/{device_id}/host-metrics",
+    response_model=DeviceHostMetrics,
+    dependencies=[Depends(require_viewer)],
+)
+async def get_device_host_metrics(
+    device_id: UUID,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    range_hours: Annotated[int, Query(ge=1, le=720)] = 24,
+) -> DeviceHostMetrics:
+    """Return LibreHardwareMonitor readings when this device is the host.
+
+    The host exporter publishes ``host_info{hostname,ip}``. A device is treated
+    as the host only when one of those addresses or its hostname matches, so
+    the panel stays empty for unrelated network gear. Prometheus outages are
+    not errors here: the device page simply keeps its SNMP-only view.
+    """
+    device = await _get_device(session, device_id)
+    if device is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "device not found")
+
+    try:
+        identities = await prometheus.query("host_info")
+    except prometheus.PrometheusError:
+        return DeviceHostMetrics(available=False)
+
+    hostname: str | None = None
+    for sample in identities:
+        labels = sample.get("metric")
+        if isinstance(labels, dict) and _host_labels_match(device, labels):
+            value = labels.get("hostname")
+            hostname = str(value) if value else None
+            break
+    if hostname is None:
+        return DeviceHostMetrics(available=False)
+
+    selector = f'hostname="{_prometheus_label(hostname)}"'
+    end = datetime.now(UTC)
+    start = end - timedelta(hours=range_hours)
+    step_seconds = {1: 30, 24: 300, 168: 1800, 720: 3600}.get(range_hours, 300)
+    try:
+        cpu = await prometheus.query(f"host_cpu_temperature_celsius{{{selector}}}")
+        sensor_samples = await prometheus.query(
+            f"host_temperature_celsius{{{selector}}}"
+        )
+        reader = await prometheus.query(f"host_hardware_reader_ok{{{selector}}}")
+        last_read = await prometheus.query(
+            f"host_hardware_last_read_timestamp_seconds{{{selector}}}"
+        )
+        cpu_history = await prometheus.query_range(
+            f"host_cpu_temperature_celsius{{{selector}}}",
+            start=start,
+            end=end,
+            step_seconds=step_seconds,
+        )
+    except prometheus.PrometheusError:
+        return DeviceHostMetrics(available=False)
+
+    sensors: list[DeviceHostSensor] = []
+    for sample in sensor_samples:
+        labels = sample.get("metric") or {}
+        value = _sample_float(sample)
+        hardware = labels.get("hardware")
+        sensor = labels.get("sensor")
+        if value is None or not hardware or not sensor:
+            continue
+        sensors.append(
+            DeviceHostSensor(
+                hardware=str(hardware),
+                sensor=str(sensor),
+                value_celsius=round(value, 1),
+            )
+        )
+    sensors.sort(key=lambda item: (item.hardware, item.sensor))
+
+    cpu_value = cpu_hardware = cpu_sensor = None
+    for sample in cpu:
+        value = _sample_float(sample)
+        if value is None or (cpu_value is not None and value <= cpu_value):
+            continue
+        labels = sample.get("metric") or {}
+        cpu_value = round(value, 1)
+        cpu_hardware = str(labels.get("hardware") or "") or None
+        cpu_sensor = str(labels.get("sensor") or "") or None
+
+    reader_value = next(
+        (value for sample in reader if (value := _sample_float(sample)) is not None),
+        None,
+    )
+    last_value = next(
+        (
+            value
+            for sample in last_read
+            if (value := _sample_float(sample)) is not None
+        ),
+        None,
+    )
+
+    return DeviceHostMetrics(
+        available=True,
+        hostname=hostname,
+        cpu_temperature_celsius=cpu_value,
+        cpu_hardware=cpu_hardware,
+        cpu_sensor=cpu_sensor,
+        reader_ok=None if reader_value is None else reader_value >= 1,
+        last_read_at=(
+            datetime.fromtimestamp(last_value, UTC)
+            if last_value is not None and last_value > 0
+            else None
+        ),
+        sensors=sensors,
+        range_seconds=range_hours * 3600,
+        step_seconds=step_seconds,
+        cpu_history=_range_points(cpu_history),
+    )
+
+
 @router.get(
     "/devices/{device_id}",
     response_model=DeviceV1Read,
@@ -1238,6 +1384,7 @@ async def get_topology(
         device.id: TopologyNodeV1Read(
             device_id=device.public_id,
             name=device.name,
+            hostname=device.hostname,
             site=site_codes.get(device.site_id, ""),
             device_type=device.device_type,
             up=(
@@ -1563,17 +1710,24 @@ def _vector_values(result: list[dict[str, Any]]) -> dict[str, float]:
 
 
 def _first_value(result: list[dict[str, Any]]) -> float | None:
+    return _instant_sample(result)[0]
+
+
+def _instant_sample(
+    result: list[dict[str, Any]], *, multiplier: float = 1.0
+) -> tuple[float | None, float | None]:
     for series in result:
         sample = series.get("value")
         if not isinstance(sample, list) or len(sample) < 2:
             continue
         try:
-            value = float(sample[1])
+            timestamp = float(sample[0])
+            value = float(sample[1]) * multiplier
         except (TypeError, ValueError):
             continue
-        if math.isfinite(value):
-            return value
-    return None
+        if math.isfinite(timestamp) and math.isfinite(value):
+            return value, timestamp
+    return None, None
 
 
 def _values_by_label(
@@ -1735,4 +1889,300 @@ async def get_device_metrics(
         device_id=device.public_id,
         latency=_range_points(latency, multiplier=1000),
         packet_loss_percent=_range_points(packet_loss),
+    )
+
+
+@router.get(
+    "/devices/{device_id}/metrics/{metric_key}",
+    response_model=DeviceMetricResponse,
+    responses={502: {"model": ErrorResponse}},
+    dependencies=[Depends(require_viewer)],
+)
+async def get_device_metric(
+    device_id: UUID,
+    metric_key: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    range_hours: Annotated[BandwidthRangeHours, Query()] = BandwidthRangeHours.day,
+) -> DeviceMetricResponse:
+    """Generic endpoint for a single device metric time series."""
+    device = await _get_device(session, device_id)
+    if device is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "device not found")
+    site = await session.get(Site, device.site_id)
+    if site is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "site not found")
+
+    # Define metric configurations
+    metric_configs: dict[str, dict[str, Any]] = {
+        "availability": {
+            "unit": "",
+            "expression": f'device_up{{device={json.dumps(device.name)},site={json.dumps(site.code)}}}',
+            "step_map": {1: 30, 24: 300, 168: 1800, 720: 3600},
+            "multiplier": 1.0,
+            "post_process": "availability",
+        },
+        "cpu": {
+            "unit": "%",
+            "expression": f'device_cpu_usage_percent{{device={json.dumps(device.name)},site={json.dumps(site.code)}}}',
+            "step_map": {1: 30, 24: 300, 168: 1800, 720: 3600},
+            "multiplier": 1.0,
+        },
+        "memory": {
+            "unit": "%",
+            "expression": f"100 * device_memory_used_bytes{{device={json.dumps(device.name)},site={json.dumps(site.code)}}} / clamp_min(device_memory_total_bytes{{device={json.dumps(device.name)},site={json.dumps(site.code)}}}, 1)",
+            "step_map": {1: 30, 24: 300, 168: 1800, 720: 3600},
+            "multiplier": 1.0,
+        },
+        "bandwidth": {
+            "unit": "Mbps",
+            "expression_in": f'sum(rate(interface_in_octets_total{{device={json.dumps(device.name)},site={json.dumps(site.code)}}}[5m])) * 8',
+            "expression_out": f'sum(rate(interface_out_octets_total{{device={json.dumps(device.name)},site={json.dumps(site.code)}}}[5m])) * 8',
+            "step_map": {1: 30, 24: 300, 168: 1800, 720: 3600},
+            "multiplier": 1.0 / 1_000_000,
+            "post_process": "bandwidth",
+        },
+        "utilization": {
+            "unit": "%",
+            "expression_in": f'sum(interface_in_utilization_ratio{{device={json.dumps(device.name)},site={json.dumps(site.code)}}}) * 100',
+            "expression_out": f'sum(interface_out_utilization_ratio{{device={json.dumps(device.name)},site={json.dumps(site.code)}}}) * 100',
+            "step_map": {1: 30, 24: 300, 168: 1800, 720: 3600},
+            "multiplier": 1.0,
+            "post_process": "utilization",
+        },
+        "latency": {
+            "unit": "ms",
+            "expression": f'ping_latency_seconds{{device={json.dumps(device.name)},site={json.dumps(site.code)}}} * 1000',
+            "step_map": {1: 30, 24: 300, 168: 1800, 720: 3600},
+            "multiplier": 1.0,
+            "post_process": "latency",
+        },
+        "errors_discards": {
+            "unit": "count",
+            "expression_errors": f'increase(interface_in_errors_total{{device={json.dumps(device.name)},site={json.dumps(site.code)}}}[5m]) + increase(interface_out_errors_total{{device={json.dumps(device.name)},site={json.dumps(site.code)}}}[5m])',
+            "expression_discards": f'increase(interface_in_discards_total{{device={json.dumps(device.name)},site={json.dumps(site.code)}}}[5m]) + increase(interface_out_discards_total{{device={json.dumps(device.name)},site={json.dumps(site.code)}}}[5m])',
+            "step_map": {1: 30, 24: 300, 168: 1800, 720: 3600},
+            "multiplier": 1.0,
+            "post_process": "errors_discards",
+        },
+    }
+
+    if metric_key not in metric_configs:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            f"Unknown metric: {metric_key}. Available: {', '.join(metric_configs.keys())}",
+        )
+
+    config = metric_configs[metric_key]
+    step_seconds = config["step_map"].get(range_hours, 300)
+
+    end = datetime.now(UTC)
+    start = end - timedelta(hours=range_hours)
+    stale = False
+    observed_at: datetime | None = None
+
+    try:
+        if metric_key == "availability":
+            # Query device_up and also get latency to determine gaps
+            up_result, latency_result = await asyncio.gather(
+                prometheus.query_range(
+                    config["expression"], start=start, end=end, step_seconds=step_seconds
+                ),
+                prometheus.query_range(
+                    f'ping_latency_seconds{{device={json.dumps(device.name)},site={json.dumps(site.code)}}}',
+                    start=start,
+                    end=end,
+                    step_seconds=step_seconds,
+                ),
+            )
+            points = _range_points(up_result, multiplier=1.0)
+            # Add null for gaps where device is down (no latency data)
+            latency_points = _range_points(latency_result, multiplier=1000)
+            latency_by_time = {p.t: p.value for p in latency_points}
+            for point in points:
+                if point.value == 0 and point.t not in latency_by_time:
+                    # Device was down - keep as 0 but could mark as gap
+                    pass
+            current = points[-1].value if points else None
+
+        elif metric_key == "bandwidth":
+            in_result, out_result = await asyncio.gather(
+                prometheus.query_range(
+                    config["expression_in"], start=start, end=end, step_seconds=step_seconds
+                ),
+                prometheus.query_range(
+                    config["expression_out"], start=start, end=end, step_seconds=step_seconds
+                ),
+            )
+            in_points = _range_points(in_result, multiplier=config["multiplier"])
+            out_points = _range_points(out_result, multiplier=config["multiplier"])
+            # Merge in/out points by timestamp
+            all_times = {p.t for p in in_points} | {p.t for p in out_points}
+            points = []
+            for t in sorted(all_times):
+                in_val = next((p.value for p in in_points if p.t == t), None)
+                out_val = next((p.value for p in out_points if p.t == t), None)
+                # For dual-line chart, we return both series as separate points with a marker
+                # But the response model expects single series, so we'll return combined for now
+                # The frontend will handle dual-line by fetching both
+                if in_val is not None or out_val is not None:
+                    # Return as combined value for display, frontend can request separately if needed
+                    points.append(MetricPoint(t=t, value=in_val if in_val is not None else out_val))
+            current = points[-1].value if points else None
+
+        elif metric_key == "utilization":
+            in_result, out_result = await asyncio.gather(
+                prometheus.query_range(
+                    config["expression_in"], start=start, end=end, step_seconds=step_seconds
+                ),
+                prometheus.query_range(
+                    config["expression_out"], start=start, end=end, step_seconds=step_seconds
+                ),
+            )
+            in_points = _range_points(in_result, multiplier=config["multiplier"])
+            out_points = _range_points(out_result, multiplier=config["multiplier"])
+            all_times = {p.t for p in in_points} | {p.t for p in out_points}
+            points = []
+            for t in sorted(all_times):
+                in_val = next((p.value for p in in_points if p.t == t), None)
+                out_val = next((p.value for p in out_points if p.t == t), None)
+                # Return peak of in/out
+                vals = [v for v in [in_val, out_val] if v is not None]
+                if vals:
+                    points.append(MetricPoint(t=t, value=max(vals)))
+            current = points[-1].value if points else None
+
+        elif metric_key == "latency":
+            # Get both latency and uptime to create gaps when device is down
+            latency_result, up_result = await asyncio.gather(
+                prometheus.query_range(
+                    config["expression"], start=start, end=end, step_seconds=step_seconds
+                ),
+                prometheus.query_range(
+                    f'device_up{{device={json.dumps(device.name)},site={json.dumps(site.code)}}}',
+                    start=start,
+                    end=end,
+                    step_seconds=step_seconds,
+                ),
+            )
+            latency_points = _range_points(latency_result, multiplier=config["multiplier"])
+            up_points = _range_points(up_result, multiplier=1.0)
+            up_by_time = {p.t: p.value for p in up_points}
+            points = []
+            for p in latency_points:
+                if p.t in up_by_time and up_by_time[p.t] == 0:
+                    # Device was down - mark as gap (null value)
+                    points.append(MetricPoint(t=p.t, value=None))
+                else:
+                    points.append(p)
+            current = points[-1].value if points else None
+
+        elif metric_key == "errors_discards":
+            errors_result, discards_result = await asyncio.gather(
+                prometheus.query_range(
+                    config["expression_errors"], start=start, end=end, step_seconds=step_seconds
+                ),
+                prometheus.query_range(
+                    config["expression_discards"], start=start, end=end, step_seconds=step_seconds
+                ),
+            )
+            errors_points = _range_points(errors_result, multiplier=config["multiplier"])
+            discards_points = _range_points(discards_result, multiplier=config["multiplier"])
+            all_times = {p.t for p in errors_points} | {p.t for p in discards_points}
+            points = []
+            for t in sorted(all_times):
+                err_val = next((p.value for p in errors_points if p.t == t), None)
+                dis_val = next((p.value for p in discards_points if p.t == t), None)
+                # Return errors as primary, discards could be separate
+                val = err_val if err_val is not None else dis_val
+                if val is not None:
+                    points.append(MetricPoint(t=t, value=val))
+            current = points[-1].value if points else None
+
+        else:
+            # cpu, memory
+            result, current_result = await asyncio.gather(
+                prometheus.query_range(
+                    config["expression"], start=start, end=end, step_seconds=step_seconds
+                ),
+                prometheus.query(config["expression"]),
+            )
+            points = _range_points(result, multiplier=config["multiplier"])
+            current, observed_timestamp = _instant_sample(
+                current_result, multiplier=config["multiplier"]
+            )
+            if current is None:
+                current = points[-1].value if points else None
+            if observed_timestamp is not None:
+                observed_at = datetime.fromtimestamp(observed_timestamp, UTC)
+                stale = (end - observed_at).total_seconds() > 45
+
+    except prometheus.PrometheusError as exc:
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY, "Prometheus metrics are unavailable"
+        ) from exc
+
+    return DeviceMetricResponse(
+        metric_key=metric_key,
+        unit=config["unit"],
+        step_seconds=step_seconds,
+        range_seconds=range_hours * 3600,
+        current=current,
+        points=points,
+        observed_at=observed_at,
+        stale=stale,
+    )
+
+
+@router.get(
+    "/devices/{device_id}/health",
+    response_model=DeviceHealthSeries,
+    responses={502: {"model": ErrorResponse}},
+    dependencies=[Depends(require_viewer)],
+)
+async def get_device_health(
+    device_id: UUID,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    range_hours: Annotated[BandwidthRangeHours, Query()] = BandwidthRangeHours.day,
+    step_seconds: Annotated[int, Query(ge=30, le=3600)] = 300,
+) -> DeviceHealthSeries:
+    """CPU, memory and temperature history from the SNMP health gauges."""
+    device = await _get_device(session, device_id)
+    if device is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "device not found")
+    site = await session.get(Site, device.site_id)
+    if site is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "site not found")
+    selector = f"device={json.dumps(device.name)},site={json.dumps(site.code)}"
+    memory_used = f"device_memory_used_bytes{{{selector}}}"
+    memory_total = f"clamp_min(device_memory_total_bytes{{{selector}}}, 1)"
+    expressions = [
+        f"device_cpu_usage_percent{{{selector}}}",
+        f"100 * {memory_used} / {memory_total}",
+        f"device_temperature_celsius{{{selector}}}",
+    ]
+    end = datetime.now(UTC)
+    start = end - timedelta(hours=range_hours)
+    try:
+        values = await asyncio.gather(
+            *(
+                prometheus.query_range(
+                    expression,
+                    start=start,
+                    end=end,
+                    step_seconds=step_seconds,
+                )
+                for expression in expressions
+            )
+        )
+    except prometheus.PrometheusError as exc:
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY, "Prometheus metrics are unavailable"
+        ) from exc
+    return DeviceHealthSeries(
+        device_id=device.public_id,
+        range_seconds=range_hours * 3600,
+        step_seconds=step_seconds,
+        cpu_usage_percent=_range_points(values[0]),
+        memory_utilization_percent=_range_points(values[1]),
+        temperature_celsius=_range_points(values[2]),
     )

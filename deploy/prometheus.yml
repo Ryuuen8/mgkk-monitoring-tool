@@ -35,3 +35,12 @@ scrape_configs:
     metrics_path: /metrics
     static_configs:
       - targets: ["poll-scheduler:9102"]
+
+  # Optional: temperatures from the Windows host via deploy/host-metrics.
+  # Containers cannot read motherboard sensors, so the exporter runs next to
+  # LibreHardwareMonitor outside Docker. Remove this job on deployments that do
+  # not run the exporter; docs/host-metrics.md explains the setup.
+  - job_name: host
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["host.docker.internal:9877"]

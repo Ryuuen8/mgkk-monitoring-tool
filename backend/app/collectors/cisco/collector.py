@@ -319,6 +319,21 @@ async def poll_stack_members(
     return members
 
 
+async def poll_poe(
+    engine: Any, auth: Any, target: Any, device_name: str
+) -> dict[str, float]:
+    """Read PoE consumption/availability. Returns totals in watts."""
+    consumed_table = await generic.safe_walk(
+        engine, auth, target, mibs.POE_CONSUMED_WATTS, device_name=device_name, table="POE consumed"
+    )
+    available_table = await generic.safe_walk(
+        engine, auth, target, mibs.POE_AVAILABLE_WATTS, device_name=device_name, table="POE available"
+    )
+    consumed = sum(generic.snmp_int(v) or 0 for v in consumed_table.values()) / 1000.0
+    available = sum(generic.snmp_int(v) or 0 for v in available_table.values()) / 1000.0
+    return {"consumed_watts": consumed, "available_watts": available}
+
+
 class CiscoCollector(BaseCollector):
     """Unified Cisco collector for IOS, IOS-XE, and NX-OS."""
 
@@ -343,9 +358,13 @@ class CiscoCollector(BaseCollector):
             stack_members = await poll_stack_members(
                 engine, auth, target, device.name
             )
+            poe = await poll_poe(engine, auth, target, device.name)
         finally:
             engine.close_dispatcher()
 
+        snapshots = {"stack_members": stack_members} if stack_members else {}
+        if poe and (poe["consumed_watts"] or poe["available_watts"]):
+            snapshots["poe"] = poe
         return CollectionResult(
             interfaces={
                 index: interface.model_dump()
@@ -354,7 +373,7 @@ class CiscoCollector(BaseCollector):
             system=system,
             health=health,
             neighbors=neighbors,
-            snapshots={"stack_members": stack_members} if stack_members else {},
+            snapshots=snapshots,
         )
 
     async def collect_system(self, device: Device) -> SystemInfo:

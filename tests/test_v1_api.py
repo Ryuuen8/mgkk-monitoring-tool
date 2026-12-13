@@ -363,6 +363,160 @@ async def test_v1_device_status_reads_prometheus_vector(
     assert len(seen) == 3
 
 
+async def test_v1_device_host_metrics_matches_host_by_address(
+    client: AsyncClient, monkeypatch
+):
+    site = await create_site(client)
+    device = await create_device(client, site["id"])
+    seen: list[str] = []
+    range_calls: list[tuple[str, int]] = []
+
+    async def fake_query_range(
+        expression: str, *, start, end, step_seconds: int
+    ) -> list[dict]:
+        range_calls.append((expression, step_seconds))
+        return [
+            {
+                "metric": {
+                    "hostname": "MGKKPC-01",
+                    "hardware": "AMD Ryzen 5 5600G",
+                    "sensor": "Core (Tctl/Tdie)",
+                },
+                "values": [[1765000000, "55.5"], [1765001800, "57.0"]],
+            }
+        ]
+
+    async def fake_query(expression: str) -> list[dict]:
+        seen.append(expression)
+        if expression == "host_info":
+            return [
+                {"metric": {"hostname": "MGKKPC-01", "ip": "192.0.2.10"}},
+                {"metric": {"hostname": "MGKKPC-01", "ip": "10.9.9.9"}},
+            ]
+        if expression.startswith("host_cpu_temperature_celsius"):
+            return [
+                {
+                    "metric": {
+                        "hostname": "MGKKPC-01",
+                        "hardware": "AMD Ryzen 5 5600G",
+                        "sensor": "Core (Tctl/Tdie)",
+                    },
+                    "value": [1000, "57.5"],
+                }
+            ]
+        if expression.startswith("host_temperature_celsius"):
+            return [
+                {
+                    "metric": {
+                        "hostname": "MGKKPC-01",
+                        "hardware": "Nuvoton NCT6687D",
+                        "sensor": "System",
+                    },
+                    "value": [1000, "42"],
+                },
+                {
+                    "metric": {
+                        "hostname": "MGKKPC-01",
+                        "hardware": "AMD Ryzen 5 5600G",
+                        "sensor": "Core (Tctl/Tdie)",
+                    },
+                    "value": [1000, "57.5"],
+                },
+            ]
+        if expression.startswith("host_hardware_reader_ok"):
+            return [{"metric": {"hostname": "MGKKPC-01"}, "value": [1000, "1"]}]
+        return [
+            {
+                "metric": {"hostname": "MGKKPC-01"},
+                "value": [1000, "1765000000"],
+            }
+        ]
+
+    monkeypatch.setattr("app.api.routes.v1.prometheus.query", fake_query)
+    monkeypatch.setattr(
+        "app.api.routes.v1.prometheus.query_range", fake_query_range
+    )
+    response = await client.get(
+        f"/api/v1/devices/{device['id']}/host-metrics",
+        params={"range_hours": 168},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["available"] is True
+    assert body["hostname"] == "MGKKPC-01"
+    assert body["cpu_temperature_celsius"] == pytest.approx(57.5)
+    assert body["cpu_sensor"] == "Core (Tctl/Tdie)"
+    assert body["reader_ok"] is True
+    assert body["last_read_at"] is not None
+    assert [item["sensor"] for item in body["sensors"]] == [
+        "Core (Tctl/Tdie)",
+        "System",
+    ]
+    assert body["range_seconds"] == 168 * 3600
+    assert body["step_seconds"] == 1800
+    assert body["cpu_history"] == [
+        {"t": 1765000000.0, "value": 55.5},
+        {"t": 1765001800.0, "value": 57.0},
+    ]
+    assert seen[0] == "host_info"
+    assert 'hostname="MGKKPC-01"' in seen[1]
+    assert range_calls[0][1] == 1800
+    assert 'hostname="MGKKPC-01"' in range_calls[0][0]
+
+
+async def test_v1_device_host_metrics_ignores_other_hosts(
+    client: AsyncClient, monkeypatch
+):
+    site = await create_site(client)
+    device = await create_device(client, site["id"])
+    seen: list[str] = []
+
+    async def fake_query(expression: str) -> list[dict]:
+        seen.append(expression)
+        return [
+            {
+                "metric": {"hostname": "OTHER-PC", "ip": "198.51.100.9"},
+                "value": [1000, "1"],
+            }
+        ]
+
+    monkeypatch.setattr("app.api.routes.v1.prometheus.query", fake_query)
+    response = await client.get(f"/api/v1/devices/{device['id']}/host-metrics")
+
+    assert response.status_code == 200
+    assert response.json()["available"] is False
+    assert seen == ["host_info"]
+
+
+async def test_v1_device_host_metrics_tolerates_prometheus_outage(
+    client: AsyncClient, monkeypatch
+):
+    site = await create_site(client)
+    device = await create_device(client, site["id"])
+
+    async def failing_query(expression: str) -> list[dict]:
+        raise prometheus.PrometheusError("down")
+
+    monkeypatch.setattr("app.api.routes.v1.prometheus.query", failing_query)
+    response = await client.get(f"/api/v1/devices/{device['id']}/host-metrics")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "available": False,
+        "hostname": None,
+        "cpu_temperature_celsius": None,
+        "cpu_hardware": None,
+        "cpu_sensor": None,
+        "reader_ok": None,
+        "last_read_at": None,
+        "sensors": [],
+        "range_seconds": None,
+        "step_seconds": None,
+        "cpu_history": [],
+    }
+
+
 async def test_v1_device_metrics_converts_units(client: AsyncClient, monkeypatch):
     site = await create_site(client)
     device = await create_device(client, site["id"])
@@ -389,6 +543,100 @@ async def test_v1_device_metrics_converts_units(client: AsyncClient, monkeypatch
     assert body["latency"][0]["value"] == pytest.approx(12)
     assert body["packet_loss_percent"][0]["value"] == pytest.approx(25)
     assert len(calls) == 2
+
+
+async def test_v1_cpu_metric_uses_instant_sample_not_downsampled_end(
+    client: AsyncClient, monkeypatch
+):
+    site = await create_site(client)
+    device = await create_device(client, site["id"], name="cpu-device")
+
+    async def fake_range(expression: str, *, start, end, step_seconds):
+        return [{"values": [[1000, "2"], [1001, "7"]]}]
+
+    async def fake_query(expression: str):
+        assert "device_cpu_usage_percent" in expression
+        return [{"value": [datetime.now(UTC).timestamp(), "37"]}]
+
+    monkeypatch.setattr(
+        "app.api.routes.v1.prometheus.query_range", fake_range
+    )
+    monkeypatch.setattr("app.api.routes.v1.prometheus.query", fake_query)
+
+    response = await client.get(
+        f"/api/v1/devices/{device['id']}/metrics/cpu",
+        params={"range_hours": 24},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["current"] == 37
+    assert [point["value"] for point in body["points"]] == [2, 7]
+    assert body["stale"] is False
+    assert body["observed_at"] is not None
+
+
+async def test_v1_cpu_metric_marks_old_instant_sample_stale(
+    client: AsyncClient, monkeypatch
+):
+    site = await create_site(client)
+    device = await create_device(client, site["id"], name="stale-device")
+
+    async def fake_range(expression: str, *, start, end, step_seconds):
+        return [{"values": [[1000, "91"]]}]
+
+    async def fake_query(expression: str):
+        return [{"value": [1000, "91"]}]
+
+    monkeypatch.setattr(
+        "app.api.routes.v1.prometheus.query_range", fake_range
+    )
+    monkeypatch.setattr("app.api.routes.v1.prometheus.query", fake_query)
+
+    response = await client.get(
+        f"/api/v1/devices/{device['id']}/metrics/cpu"
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["current"] == 91
+    assert body["stale"] is True
+    assert body["observed_at"] == "1970-01-01T00:16:40Z"
+
+
+async def test_v1_device_health_series(client: AsyncClient, monkeypatch):
+    site = await create_site(client)
+    device = await create_device(client, site["id"], name="health-device")
+    calls: list[str] = []
+
+    async def fake_query_range(
+        expression: str,
+        *,
+        start,
+        end,
+        step_seconds: int,
+    ) -> list[dict]:
+        calls.append(expression)
+        if "cpu" in expression:
+            value = "41.5"
+        elif "memory" in expression:
+            value = "62"
+        else:
+            value = "45"
+        return [{"values": [[1000, value]]}]
+
+    monkeypatch.setattr(
+        "app.api.routes.v1.prometheus.query_range", fake_query_range
+    )
+    response = await client.get(f"/api/v1/devices/{device['id']}/health")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["cpu_usage_percent"][0]["value"] == pytest.approx(41.5)
+    assert body["memory_utilization_percent"][0]["value"] == pytest.approx(62)
+    assert body["temperature_celsius"][0]["value"] == pytest.approx(45)
+    assert len(calls) == 3
+    assert all('device="health-device"' in call for call in calls)
 
 
 async def test_v1_interface_list_override_and_metrics(

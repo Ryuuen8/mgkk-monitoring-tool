@@ -352,3 +352,23 @@ groups:
         annotations:
           summary: "{{ $labels.device }} reported a spanning-tree topology change"
           description: "The spanning-tree topology-change counter changed during the last 10 minutes."
+
+  - name: mgkk-host
+    rules:
+      - alert: HostHardwareSensorsUnreadable
+        expr: host_hardware_reader_ok == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Host hardware sensors cannot be read"
+          description: "The host temperature exporter cannot read LibreHardwareMonitor on {{ $labels.instance }}; check that LibreHardwareMonitor runs as administrator."
+
+      - alert: HostCPUTemperatureHigh
+        expr: host_cpu_temperature_celsius > 85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Host CPU temperature is high"
+          description: "{{ $labels.hardware }} / {{ $labels.sensor }} has been above 85 C for 5 minutes on {{ $labels.instance }}."
