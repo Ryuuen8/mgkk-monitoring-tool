@@ -25,6 +25,7 @@ from app import standalone
 from app.db.session import get_session
 from app.models import (
     AlertEvent,
+    AlertSilence,
     Device,
     DeviceGroup,
     MaintenanceWindow,
@@ -57,6 +58,7 @@ from app.security import (
 )
 from app.services import alertmanager, events
 from app.services.audit import record_audit
+from app.services.local_alerts import silence_matches
 
 logger = logging.getLogger(__name__)
 
@@ -97,31 +99,43 @@ async def _resolve_device(
 
 
 async def _maintenance_applies(
-    session: AsyncSession, device: Device | None, now: datetime
+    session: AsyncSession,
+    device: Device | None,
+    now: datetime,
+    labels: dict[str, str],
 ) -> bool:
-    if device is None:
-        return False
-    windows = await session.scalars(
-        select(MaintenanceWindow).where(
-            MaintenanceWindow.starts_at <= now,
-            MaintenanceWindow.ends_at > now,
-            MaintenanceWindow.suppress_notifications.is_(True),
+    if device is not None:
+        windows = await session.scalars(
+            select(MaintenanceWindow).where(
+                MaintenanceWindow.starts_at <= now,
+                MaintenanceWindow.ends_at > now,
+                MaintenanceWindow.suppress_notifications.is_(True),
+            )
+        )
+        for window in windows:
+            if window.scope_type == "device" and window.device_id == device.id:
+                return True
+            if window.scope_type == "site" and window.site_id == device.site_id:
+                return True
+            if window.scope_type == "group" and window.group_id is not None:
+                member = await session.scalar(
+                    select(device_group_members.c.device_id).where(
+                        device_group_members.c.group_id == window.group_id,
+                        device_group_members.c.device_id == device.id,
+                    )
+                )
+                if member is not None:
+                    return True
+
+    silences = await session.scalars(
+        select(AlertSilence).where(
+            AlertSilence.starts_at <= now,
+            AlertSilence.ends_at > now,
         )
     )
-    for window in windows:
-        if window.scope_type == "device" and window.device_id == device.id:
+    for silence in silences:
+        if silence_matches(silence.matchers, labels):
             return True
-        if window.scope_type == "site" and window.site_id == device.site_id:
-            return True
-        if window.scope_type == "group" and window.group_id is not None:
-            member = await session.scalar(
-                select(device_group_members.c.device_id).where(
-                    device_group_members.c.group_id == window.group_id,
-                    device_group_members.c.device_id == device.id,
-                )
-            )
-            if member is not None:
-                return True
     return False
 
 
@@ -140,7 +154,11 @@ async def _upsert_alert(
     ends_at = _parse_dt(alert.ends_at, now) if alert.status == "resolved" else None
     resolved = alert.status == "resolved"
     device = await _resolve_device(session, alert.labels)
-    suppressed = False if resolved else await _maintenance_applies(session, device, now)
+    suppressed = (
+        False
+        if resolved
+        else await _maintenance_applies(session, device, now, alert.labels)
+    )
     raw = json.loads(alert.model_dump_json(by_alias=True))
     values = {
         "alertname": alert.labels.get("alertname", "UnnamedAlert"),

@@ -110,6 +110,7 @@ robocopy $webDist "$out\web" /E /NFL /NDL /NJH /NJS /NP | Out-Null
 if ($LASTEXITCODE -ge 8) { throw "robocopy web failed ($LASTEXITCODE)" }
 
 Copy-Item (Join-Path $tools "launcher.py") "$out\launcher.py"
+Copy-Item (Join-Path $tools "configure-firewall.ps1") "$out\Configure Windows Firewall.ps1"
 
 # --- 6. Optional Prometheus sidecar ---------------------------------------
 if ($DownloadPrometheus) {
@@ -163,10 +164,26 @@ Move it:  copy the whole folder anywhere (USB stick, Desktop). No installer,
           no administrator rights, no internet connection required.
 
 Notes:
-  - The server listens on 127.0.0.1 only; other machines cannot reach it.
-  - Device checks (ICMP/SNMP/SSH) are outbound, so no firewall rule is needed.
+  - The web app listens on 127.0.0.1 only; other machines cannot reach it.
+  - Syslog listens on UDP+TCP 5514 and SNMP traps on UDP 162 on the PC's
+    network interfaces. Devices need a route to the PC's LAN/GNS3 adapter IP.
+  - To accept messages through Windows Firewall, right-click
+    "Configure Windows Firewall.ps1" and run it as Administrator. It opens
+    only these listener ports to the local subnet. Use -Remove to undo.
+  - All syslog severities (0-7) are retained; recognized events appear as
+    local alerts. Device reachability changes also appear in the Alert Center.
+  - Trap community defaults to MGKK-LAB-TRAP (separate from the SNMP polling
+    community). The environment variables MGKK_SYSLOG_PORT, MGKK_TRAP_PORT,
+    and MGKK_TRAP_COMMUNITY can override listener settings before launch.
   - Metric history charts need the bundled Prometheus sidecar. Without it the
     inventory, polling, and status views still work; charts show no history.
+
+Cisco IOS example (replace <PC_IP> with the PC address reachable from the
+router; do not use 127.0.0.1):
+  logging host <PC_IP> transport udp port 5514
+  logging trap debugging
+  snmp-server host <PC_IP> traps version 2c MGKK-LAB-TRAP udp-port 162
+  snmp-server enable traps
 "@
 Set-Content -Path "$out\README.txt" -Value $readme -Encoding utf8
 

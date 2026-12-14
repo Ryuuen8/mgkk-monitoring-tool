@@ -130,3 +130,16 @@ class MaintenanceWindow(TimestampMixin, Base):
     )
     silence_ids: Mapped[str | None] = mapped_column(String(512))
     created_by: Mapped[str | None] = mapped_column(String(120))
+
+
+class AlertSilence(TimestampMixin, Base):
+    __tablename__ = "alert_silences"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    matchers: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON_DOC, default=list, nullable=False
+    )
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    created_by: Mapped[str] = mapped_column(String(120))
+    comment: Mapped[str] = mapped_column(Text)

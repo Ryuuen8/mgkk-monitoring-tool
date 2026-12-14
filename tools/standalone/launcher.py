@@ -211,6 +211,15 @@ def main() -> int:
             "PYTHONUTF8": "1",
         }
     )
+    os.environ.setdefault("SYSLOG_HOST", "0.0.0.0")
+    os.environ.setdefault("SYSLOG_PORT", os.getenv("MGKK_SYSLOG_PORT", "5514"))
+    os.environ.setdefault("SYSLOG_MIN_SEVERITY", "7")
+    os.environ.setdefault("TRAP_HOST", "0.0.0.0")
+    os.environ.setdefault("TRAP_PORT", os.getenv("MGKK_TRAP_PORT", "162"))
+    os.environ.setdefault(
+        "TRAP_SNMP_COMMUNITY",
+        os.getenv("MGKK_TRAP_COMMUNITY", "MGKK-LAB-TRAP"),
+    )
     os.environ.setdefault("LOG_LEVEL", "INFO")
     # Let the launcher decide whether Prometheus is available.
     os.environ.pop("PROMETHEUS_URL", None)

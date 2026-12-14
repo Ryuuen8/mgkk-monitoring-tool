@@ -166,6 +166,7 @@ MGKK-Monitor\
   profiles\      device profiles
   data\          mgkk.db, server.log, launcher.log (created on first run)
   launcher.py
+  Configure Windows Firewall.ps1
   MGKK Monitor.cmd
 ```
 
@@ -175,10 +176,16 @@ required; the PC still needs local network access to reach devices it monitors.
 Add `-DownloadPrometheus` to bundle `prometheus.exe` (~120 MB) and get metric
 history charts locally.
 
-No administrator rights are needed: device checks are outbound only, and
-icmplib uses unprivileged ICMP datagram sockets on Windows 10/11. Syslog and
-SNMP trap reception stay off because those inbound ports would need a firewall
-exception and elevation.
+Device polling is outbound and needs no firewall changes. The portable app also
+receives syslog on UDP/TCP 5514 and SNMP traps on UDP 162, bound to the PC's
+network interfaces; the web UI remains loopback-only. To accept inbound device
+messages, run `Configure Windows Firewall.ps1` as Administrator. It adds
+Private/Domain-profile rules limited to the local subnet; run it with `-Remove`
+to undo them. Set routers to send to the PC's reachable LAN/GNS3 adapter address,
+not `127.0.0.1`. The default trap community is `MGKK-LAB-TRAP`, separate from
+the SNMP polling community. Standalone retains all syslog severities and stores
+recognized trap, syslog, and device-down/up alerts locally for the Alert Center;
+no Alertmanager or internet connection is required.
 
 
 ## Backend development with uv

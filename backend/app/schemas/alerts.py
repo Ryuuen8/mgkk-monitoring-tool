@@ -1,5 +1,6 @@
 """Schemas for alerts, maintenance windows, silences, and live events."""
 
+import re
 from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -118,6 +119,15 @@ class SilenceMatcher(BaseModel):
     is_regex: bool = Field(default=False, alias="isRegex")
 
     model_config = ConfigDict(populate_by_name=True)
+
+    @model_validator(mode="after")
+    def validate_regex(self) -> "SilenceMatcher":
+        if self.is_regex:
+            try:
+                re.compile(self.value)
+            except re.error as exc:
+                raise ValueError("invalid silence matcher regular expression") from exc
+        return self
 
 
 class SilenceCreate(BaseModel):

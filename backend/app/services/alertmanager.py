@@ -7,6 +7,8 @@ from typing import Any
 
 import httpx
 
+from app import standalone
+
 logger = logging.getLogger(__name__)
 
 
@@ -43,6 +45,16 @@ async def create_silence(
     created_by: str,
     comment: str,
 ) -> str:
+    if standalone.is_standalone():
+        from app.services.local_alerts import create_silence as create_local_silence
+
+        return await create_local_silence(
+            matchers,
+            starts_at,
+            ends_at,
+            created_by=created_by,
+            comment=comment,
+        )
     payload = {
         "matchers": [
             {
@@ -64,6 +76,11 @@ async def create_silence(
 
 
 async def expire_silence(silence_id: str) -> None:
+    if standalone.is_standalone():
+        from app.services.local_alerts import expire_silence as expire_local_silence
+
+        await expire_local_silence(silence_id)
+        return
     await _request(
         "DELETE",
         f"/api/v2/silence/{silence_id}",
@@ -71,11 +88,20 @@ async def expire_silence(silence_id: str) -> None:
 
 
 async def list_silences() -> list[dict[str, Any]]:
+    if standalone.is_standalone():
+        from app.services.local_alerts import list_silences as list_local_silences
+
+        return await list_local_silences()
     result = await _request("GET", "/api/v2/silences")
     return result if isinstance(result, list) else []
 
 
 async def post_alerts(alerts: list[dict[str, Any]]) -> None:
     if not alerts:
+        return
+    if standalone.is_standalone():
+        from app.services.local_alerts import store_alerts
+
+        await store_alerts(alerts)
         return
     await _request("POST", "/api/v2/alerts", alerts)

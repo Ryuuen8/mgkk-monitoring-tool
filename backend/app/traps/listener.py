@@ -56,7 +56,9 @@ class _AlertSpec:
 
 
 _SPECS = {
-    "link_down": _AlertSpec("TrapLinkDown", "warning", "{device} {interface} link down"),
+    "link_down": _AlertSpec(
+        "TrapLinkDown", "warning", "{device} {interface} link down"
+    ),
     "link_up": _AlertSpec(
         "TrapLinkDown", "warning", "{device} {interface} link up", resolved=True
     ),
@@ -105,9 +107,7 @@ def parse_varbinds(varbinds: list[tuple[Any, Any]]) -> TrapEvent | None:
         )
         interface = f"ifIndex {index}" if index is not None else None
     description = "; ".join(
-        f"{oid}={value}"
-        for oid, value in pairs
-        if oid not in {SYS_UPTIME, TRAP_OID}
+        f"{oid}={value}" for oid, value in pairs if oid not in {SYS_UPTIME, TRAP_OID}
     )
     return TrapEvent(
         kind=kind,
@@ -248,16 +248,22 @@ class TrapListener:
         if self.community:
             config.add_v1_system(self._engine, "mgkk-traps", self.community)
         ntfrcv.NotificationReceiver(self._engine, self._on_trap)
-        logger.info(
-            "SNMP trap receiver listening on %s:%d (v2c)", self.host, self.port
-        )
+        logger.info("SNMP trap receiver listening on %s:%d (v2c)", self.host, self.port)
 
     async def serve_forever(self) -> None:
         await self.start()
         try:
             await asyncio.Event().wait()
         finally:
-            self._engine.close_dispatcher()
+            await self.stop()
+
+    async def stop(self) -> None:
+        self._engine.close_dispatcher()
+        tasks = list(self._tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def serve() -> None:

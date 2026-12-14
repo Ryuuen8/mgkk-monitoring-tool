@@ -1358,6 +1358,12 @@ async def _publish_device_status(device: Device, result: PingResult) -> None:
     _last_device_status[device.id] = result.is_alive
     if previous is not None and previous == result.is_alive:
         return
+    from app import standalone
+
+    if standalone.is_standalone():
+        from app.services.local_alerts import record_device_status
+
+        await record_device_status(device, result.is_alive)
     await events.publish_event(
         "device_status",
         {

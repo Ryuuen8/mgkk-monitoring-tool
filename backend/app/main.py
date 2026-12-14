@@ -1,8 +1,11 @@
+from __future__ import annotations
+
 import asyncio
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.responses import FileResponse, Response
@@ -28,24 +31,70 @@ from app.security import AuthenticationMiddleware
 from app.services.events import close_redis
 from app.worker import run_poller
 
+if TYPE_CHECKING:
+    from app.syslog.receiver import SyslogServer
+    from app.traps.listener import TrapListener
+
+
+async def _start_standalone_listeners() -> tuple[SyslogServer, TrapListener]:
+    from app.syslog.receiver import SyslogServer
+    from app.traps.listener import TrapListener
+
+    syslog_host = os.getenv("SYSLOG_HOST", "0.0.0.0")
+    syslog_port = int(os.getenv("SYSLOG_PORT", "5514"))
+    syslog_severity = int(os.getenv("SYSLOG_MIN_SEVERITY", "7"))
+    trap_host = os.getenv("TRAP_HOST", "0.0.0.0")
+    trap_port = int(os.getenv("TRAP_PORT", "162"))
+    trap_community = os.getenv("TRAP_SNMP_COMMUNITY", "MGKK-LAB-TRAP")
+
+    syslog_server = SyslogServer(
+        syslog_host,
+        syslog_port,
+        min_severity=syslog_severity,
+    )
+    trap_listener = TrapListener(trap_host, trap_port, trap_community)
+    await syslog_server.start()
+    try:
+        await trap_listener.start()
+    except Exception:
+        await syslog_server.stop()
+        await trap_listener.stop()
+        raise
+    return syslog_server, trap_listener
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     load_profiles()
     poller: asyncio.Task[None] | None = None
+    alert_expirer: asyncio.Task[None] | None = None
+    syslog_server: SyslogServer | None = None
+    trap_listener: TrapListener | None = None
     if standalone.is_standalone():
         standalone.configure_encryption_key()
         await standalone.ensure_schema()
         await standalone.seed_defaults()
-        # One process owns scheduling, polling, and the API in a desktop build.
-        poller = standalone.run_in_background(run_poller(), "standalone-poller")
     try:
+        if standalone.is_standalone():
+            syslog_server, trap_listener = await _start_standalone_listeners()
+            from app.services.local_alerts import run_expirer
+
+            # One process owns scheduling, polling, and local alert expiry.
+            poller = standalone.run_in_background(run_poller(), "standalone-poller")
+            alert_expirer = standalone.run_in_background(
+                run_expirer(), "standalone-alert-expirer"
+            )
         yield
     finally:
-        if poller is not None:
-            poller.cancel()
-            with suppress(asyncio.CancelledError):
-                await poller
+        for task in (poller, alert_expirer):
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+        if syslog_server is not None:
+            await syslog_server.stop()
+        if trap_listener is not None:
+            await trap_listener.stop()
         await close_redis()
         await engine.dispose()
 

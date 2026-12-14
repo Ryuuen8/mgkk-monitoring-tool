@@ -1,8 +1,4 @@
-"""Async UDP/TCP syslog receiver.
-
-Critical messages are matched to inventory devices by source address, stored in
-PostgreSQL, and published on the Redis event bus for the live WebSocket feed.
-"""
+"""Async UDP/TCP syslog receiver with persistent event and alert handling."""
 
 import asyncio
 import ipaddress
@@ -78,7 +74,7 @@ async def process_message(
     min_severity: int | None = None,
     now: datetime | None = None,
 ) -> bool:
-    """Parse, persist, and publish one syslog message when it is critical."""
+    """Parse, persist, and publish one syslog message that meets the threshold."""
     parsed = parse_syslog(raw, now)
     threshold = (
         min_severity
@@ -241,7 +237,14 @@ class SyslogServer:
         self._udp, _ = await loop.create_datagram_endpoint(
             lambda: _UDPProtocol(self), local_addr=(self.host, self.port)
         )
-        self._tcp = await asyncio.start_server(self._handle_tcp, self.host, self.port)
+        try:
+            self._tcp = await asyncio.start_server(
+                self._handle_tcp, self.host, self.port
+            )
+        except BaseException:
+            self._udp.close()
+            self._udp = None
+            raise
         logger.info(
             "Syslog receiver listening on %s:%d (UDP+TCP)", self.host, self.port
         )

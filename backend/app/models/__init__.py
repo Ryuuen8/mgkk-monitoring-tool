@@ -1,6 +1,6 @@
 """Import every model here so Base.metadata (and Alembic) sees all tables."""
 
-from app.models.alerting import AlertEvent, MaintenanceWindow
+from app.models.alerting import AlertEvent, AlertSilence, MaintenanceWindow
 from app.models.audit import AuditLog
 from app.models.credentials import (
     CredentialProfile,
@@ -50,6 +50,7 @@ __all__ = [
     "ROUTING_NEIGHBOR_PROTOCOLS",
     "TOPOLOGY_LINK_STATUSES",
     "AlertEvent",
+    "AlertSilence",
     "AuditLog",
     "CollectorType",
     "CredentialProfile",
