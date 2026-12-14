@@ -819,6 +819,8 @@ async def list_device_status(
     devices = await session.scalars(
         select(Device).where(Device.is_active.is_(True)).order_by(Device.name)
     )
+    if prometheus.metrics_unavailable():
+        return [_last_seen_device_status(device) for device in devices]
     try:
         up = _vector_values(await prometheus.query("device_up"))
         latency = _vector_values(await prometheus.query("device_latency_ms"))
@@ -1373,12 +1375,13 @@ async def get_topology(
 
     device_up: dict[str, float] = {}
     utilization: dict[tuple[str, str], float] = {}
-    metrics_available = True
-    try:
-        device_up = _vector_values(await prometheus.query("device_up"))
-        utilization = await _interface_utilization()
-    except prometheus.PrometheusError:
-        metrics_available = False
+    metrics_available = not prometheus.metrics_unavailable()
+    if metrics_available:
+        try:
+            device_up = _vector_values(await prometheus.query("device_up"))
+            utilization = await _interface_utilization()
+        except prometheus.PrometheusError:
+            metrics_available = False
 
     nodes = {
         device.id: TopologyNodeV1Read(
@@ -1388,9 +1391,13 @@ async def get_topology(
             site=site_codes.get(device.site_id, ""),
             device_type=device.device_type,
             up=(
-                None
-                if str(device.public_id) not in device_up
-                else device_up[str(device.public_id)] >= 1
+                _last_seen_device_up(device)
+                if prometheus.metrics_unavailable()
+                else (
+                    None
+                    if str(device.public_id) not in device_up
+                    else device_up[str(device.public_id)] >= 1
+                )
             ),
             last_seen_at=device.last_seen_at,
         )
@@ -1809,6 +1816,9 @@ async def _device_bandwidth_summary(
 
 
 async def _device_status(device: Device) -> DeviceV1Status:
+    if prometheus.metrics_unavailable():
+        return _last_seen_device_status(device)
+
     selector = f"device_id={json.dumps(str(device.public_id))}"
     up, latency, loss = await asyncio.gather(
         prometheus.query(f"device_up{{{selector}}}"),
@@ -1822,6 +1832,33 @@ async def _device_status(device: Device) -> DeviceV1Status:
         up=None if up_value is None else up_value >= 1,
         latency_ms=_first_value(latency),
         packet_loss_percent=_first_value(loss),
+        last_seen_at=device.last_seen_at,
+    )
+
+
+def _last_seen_device_up(device: Device) -> bool:
+    if not device.is_active or device.last_seen_at is None:
+        return False
+    last_seen = device.last_seen_at
+    if last_seen.tzinfo is None:
+        last_seen = last_seen.replace(tzinfo=UTC)
+    checks_per_poll = (
+        device.ping_count if device.check_type is DeviceCheckType.PING_ONLY else 1
+    )
+    grace_seconds = (
+        2 * device.poll_interval_seconds
+        + checks_per_poll * device.ping_timeout_seconds
+    )
+    return last_seen >= datetime.now(UTC) - timedelta(seconds=grace_seconds)
+
+
+def _last_seen_device_status(device: Device) -> DeviceV1Status:
+    return DeviceV1Status(
+        device_id=device.public_id,
+        name=device.name,
+        up=_last_seen_device_up(device),
+        latency_ms=None,
+        packet_loss_percent=None,
         last_seen_at=device.last_seen_at,
     )
 

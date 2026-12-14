@@ -1,6 +1,6 @@
 import asyncio
 import socket
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import pytest
@@ -361,6 +361,49 @@ async def test_v1_device_status_reads_prometheus_vector(
     assert body["latency_ms"] == pytest.approx(12.5)
     assert body["packet_loss_percent"] == pytest.approx(5)
     assert len(seen) == 3
+
+
+async def test_v1_device_status_uses_last_seen_without_prometheus(
+    client: AsyncClient, session, monkeypatch
+):
+    site = await create_site(client)
+    online = await create_device(
+        client,
+        site["id"],
+        name="standalone-online",
+        ip_address="192.0.2.11",
+        check_type="ping_only",
+    )
+    stale = await create_device(
+        client,
+        site["id"],
+        name="standalone-stale",
+        ip_address="192.0.2.12",
+        check_type="ping_only",
+    )
+    online_device = await session.scalar(
+        select(Device).where(Device.public_id == UUID(online["id"]))
+    )
+    stale_device = await session.scalar(
+        select(Device).where(Device.public_id == UUID(stale["id"]))
+    )
+    assert online_device is not None
+    assert stale_device is not None
+    online_device.last_seen_at = datetime.now(UTC) - timedelta(seconds=10)
+    stale_device.last_seen_at = datetime.now(UTC) - timedelta(minutes=10)
+    await session.commit()
+    monkeypatch.setattr(prometheus, "metrics_unavailable", lambda: True)
+
+    response = await client.get("/api/v1/devices/status")
+    assert response.status_code == 200
+    statuses = {item["device_id"]: item for item in response.json()}
+    assert statuses[online["id"]]["up"] is True
+    assert statuses[online["id"]]["latency_ms"] is None
+    assert statuses[stale["id"]]["up"] is False
+
+    detail = await client.get(f"/api/v1/devices/{online['id']}/status")
+    assert detail.status_code == 200
+    assert detail.json()["up"] is True
 
 
 async def test_v1_device_host_metrics_matches_host_by_address(
