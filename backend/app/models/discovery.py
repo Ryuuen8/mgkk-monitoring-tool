@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
-    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -24,10 +23,10 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import CIDR, INET, MACADDR
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
+from app.db.types import BIGINT_PK, CIDR_VALUE, IP_ADDRESS, MAC_ADDRESS
 
 if TYPE_CHECKING:
     from app.models.credentials import CredentialProfile
@@ -76,16 +75,15 @@ class DiscoverySubnet(TimestampMixin, Base):
         ),
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
     public_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
         default=uuid4,
-        server_default=text("gen_random_uuid()"),
         unique=True,
         nullable=False,
     )
     site_id: Mapped[int] = mapped_column(ForeignKey("sites.id"), index=True)
-    cidr: Mapped[str] = mapped_column(CIDR)
+    cidr: Mapped[str] = mapped_column(CIDR_VALUE)
     enabled: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default=text("true")
     )
@@ -124,7 +122,7 @@ class DiscoverySubnetCredential(Base):
         ),
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
     subnet_id: Mapped[int] = mapped_column(
         ForeignKey("discovery_subnets.id", ondelete="CASCADE"), index=True
     )
@@ -158,11 +156,10 @@ class DiscoveryRun(TimestampMixin, Base):
         ),
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
     public_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
         default=uuid4,
-        server_default=text("gen_random_uuid()"),
         unique=True,
         nullable=False,
     )
@@ -170,7 +167,7 @@ class DiscoveryRun(TimestampMixin, Base):
         ForeignKey("discovery_subnets.id", ondelete="SET NULL"), index=True
     )
     site_id: Mapped[int] = mapped_column(ForeignKey("sites.id"), index=True)
-    cidr: Mapped[str] = mapped_column(CIDR)
+    cidr: Mapped[str] = mapped_column(CIDR_VALUE)
     status: Mapped[str] = mapped_column(
         String(16), default="queued", server_default="queued", index=True
     )
@@ -219,17 +216,16 @@ class DiscoveryCandidate(TimestampMixin, Base):
         ),
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
     public_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
         default=uuid4,
-        server_default=text("gen_random_uuid()"),
         unique=True,
         nullable=False,
     )
     site_id: Mapped[int] = mapped_column(ForeignKey("sites.id"), index=True)
-    ip_address: Mapped[str] = mapped_column(INET)
-    mac: Mapped[str | None] = mapped_column(MACADDR)
+    ip_address: Mapped[str] = mapped_column(IP_ADDRESS)
+    mac: Mapped[str | None] = mapped_column(MAC_ADDRESS)
     sys_name: Mapped[str | None] = mapped_column(String(255))
     sys_descr: Mapped[str | None] = mapped_column(Text)
     sys_object_id: Mapped[str | None] = mapped_column(String(255))

@@ -14,6 +14,9 @@ import { AuthContext, type AuthContextValue, type AuthStatus } from "./context";
 import { roleFromRoles, rolesFromToken, setAccessToken } from "./token";
 
 const authority = import.meta.env.VITE_OIDC_AUTHORITY as string | undefined;
+// Standalone desktop builds have no identity provider; the local user is an admin.
+const standaloneMode =
+  (import.meta.env.VITE_AUTH_MODE as string | undefined) === "standalone";
 const clientId =
   (import.meta.env.VITE_OIDC_CLIENT_ID as string | undefined) ?? "mgkk-web";
 const redirectUri =
@@ -23,7 +26,7 @@ const postLogoutRedirectUri =
   (import.meta.env.VITE_OIDC_POST_LOGOUT_REDIRECT_URI as string | undefined) ??
   redirectUri;
 
-const userManager = authority
+const userManager = authority && !standaloneMode
   ? new UserManager({
       authority,
       client_id: clientId,
@@ -85,6 +88,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    if (standaloneMode) {
+      setAccessToken(null);
+      setStatus("authenticated");
+      return;
+    }
+
     if (!userManager) {
       setError(
         "Login is not configured. Set VITE_OIDC_AUTHORITY for the web build.",
@@ -153,7 +162,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () => ({
       status,
       user,
-      role: user ? roleFromRoles(rolesFromToken(user.access_token)) : null,
+      role: user
+        ? roleFromRoles(rolesFromToken(user.access_token))
+        : standaloneMode
+          ? "admin"
+          : null,
       error,
       login,
       logout,

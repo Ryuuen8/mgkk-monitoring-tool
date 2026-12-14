@@ -30,6 +30,7 @@ from sqlalchemy import Select, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
+from app import standalone
 from app.collectors import get_collector, ssh
 from app.collectors.base import (
     BridgeData,
@@ -876,21 +877,29 @@ async def _vlan_walk_results(
     if cached is not None and moment - cached[0] < interval:
         return cached[1]
     global _VLAN_WALK_REDIS
-    if _VLAN_WALK_REDIS is None:
-        _VLAN_WALK_REDIS = Redis.from_url(
-            os.getenv("REDIS_URL", "redis://localhost:6379/0"),
-            decode_responses=True,
+    if standalone.is_standalone():
+        # No Redis in a single-PC install: the in-process guard replaces the
+        # cross-worker one and keeps the same cadence.
+        if not standalone.local_locks.acquire(
+            f"polls:vlan-walk:{device.id}", interval
+        ):
+            return []
+    else:
+        if _VLAN_WALK_REDIS is None:
+            _VLAN_WALK_REDIS = Redis.from_url(
+                os.getenv("REDIS_URL", "redis://localhost:6379/0"),
+                decode_responses=True,
+            )
+        allowed = await _VLAN_WALK_REDIS.set(
+            f"polls:vlan-walk:{device.id}",
+            str(moment),
+            nx=True,
+            ex=max(1, int(interval)),
         )
-    allowed = await _VLAN_WALK_REDIS.set(
-        f"polls:vlan-walk:{device.id}",
-        str(moment),
-        nx=True,
-        ex=max(1, int(interval)),
-    )
-    if not allowed:
-        # Worker replicas share this Redis guard. If another worker performed
-        # the walk, skip this cycle instead of hammering the switch again.
-        return []
+        if not allowed:
+            # Worker replicas share this Redis guard. If another worker performed
+            # the walk, skip this cycle instead of hammering the switch again.
+            return []
     limit = int(profile.scalar_flag("max_vlan_walks", LAYER2_MAX_VLAN_WALKS))
     wanted = sorted(
         {vlan.vlan_id for vlan in vlans if vlan.status == "active"}

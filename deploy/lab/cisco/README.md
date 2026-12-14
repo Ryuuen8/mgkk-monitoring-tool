@@ -78,7 +78,7 @@ The generated config enables:
 Check that events arrive:
 
 ```powershell
-docker compose --env-file .env.lab -f compose.yaml -f deploy/docker-compose.lab.yml logs --tail 20 syslog traps
+docker compose --env-file .env.lab -f compose.yaml -f deploy/docker-compose.lab.yml logs --tail 20 traps
 ```
 
 Shutting the CSR1000v management interface (or unplugging its lab link) should

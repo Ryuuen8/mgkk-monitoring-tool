@@ -9,7 +9,6 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
-    BigInteger,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -17,10 +16,10 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
+from app.db.types import BIGINT_PK, JSON_DOC
 
 SNAPSHOT_TYPES = (
     "dhcp_leases",
@@ -44,12 +43,12 @@ class DeviceSnapshot(Base):
         ),
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
     device_id: Mapped[int] = mapped_column(
         ForeignKey("devices.id", ondelete="CASCADE"), index=True
     )
     snapshot_type: Mapped[str] = mapped_column(String(32))
-    payload: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)
+    payload: Mapped[list[dict[str, Any]]] = mapped_column(JSON_DOC)
     captured_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )

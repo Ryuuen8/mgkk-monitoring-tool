@@ -62,6 +62,12 @@ class Authenticator(Protocol):
     async def verify(self, token: str) -> Principal: ...
 
 
+# The single local user of a standalone install; no token is ever presented.
+LOCAL_PRINCIPAL = Principal(
+    subject="local", username="local", roles=frozenset({Role.admin.value})
+)
+
+
 def principal_from_claims(claims: dict[str, Any]) -> Principal:
     realm_access = claims.get("realm_access")
     raw_roles = realm_access.get("roles") if isinstance(realm_access, dict) else None
@@ -270,6 +276,10 @@ def token_from_subprotocols(protocols: list[str]) -> str | None:
 async def authenticate_websocket(
     websocket: WebSocket, authenticator: Authenticator
 ) -> Principal | None:
+    from app import standalone
+
+    if standalone.is_standalone():
+        return LOCAL_PRINCIPAL
     protocols = list(websocket.scope.get("subprotocols") or [])
     token = token_from_subprotocols(protocols)
     if token is None:

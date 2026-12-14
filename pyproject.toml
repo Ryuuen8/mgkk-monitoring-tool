@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "MGKK monitoring tool backend"
 requires-python = ">=3.12"
 dependencies = [
+    "aiosqlite>=0.21",
     "alembic>=1.20.1",
     "arq>=0.26.3",
     "asyncpg>=0.32.0",

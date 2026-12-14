@@ -21,6 +21,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app import standalone
 from app.db.session import get_session
 from app.models import (
     AlertEvent,
@@ -766,6 +767,29 @@ async def websocket_events(
     site: str | None = None,
     device: str | None = None,
 ) -> None:
+    if standalone.is_standalone():
+        offered = [
+            protocol.lower() for protocol in websocket.scope.get("subprotocols", [])
+        ]
+        await websocket.accept(subprotocol="bearer" if "bearer" in offered else None)
+        queue = events.subscribe_local()
+        try:
+            while True:
+                try:
+                    payload = await asyncio.wait_for(queue.get(), timeout=25)
+                except TimeoutError:
+                    await websocket.send_json(
+                        {"type": "heartbeat", "timestamp": _now().isoformat()}
+                    )
+                    continue
+                if _ws_matches(payload, site, device):
+                    await websocket.send_json(payload)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            events.unsubscribe_local(queue)
+        return
+
     try:
         authenticator = authenticator_for_app(websocket.app)
     except AuthConfigurationError:

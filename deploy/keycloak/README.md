@@ -43,7 +43,7 @@ KEYCLOAK_PUBLIC_URL=https://auth.mgkk.internal
 MONITOR_PUBLIC_URL=https://monitor.mgkk.internal
 KEYCLOAK_ADMIN_USERNAME=kcadmin
 KEYCLOAK_ADMIN_PASSWORD=<random bootstrap password>
-KEYCLOAK_DEV_ORIGIN=http://localhost:5173
+KEYCLOAK_DEV_ORIGIN=http://localhost:5273
 ```
 
 `KEYCLOAK_ADMIN_PASSWORD` bootstraps the temporary admin only for the first

@@ -17,10 +17,10 @@ from sqlalchemy import (
     Uuid,
     text,
 )
-from sqlalchemy.dialects.postgresql import INET, JSONB, MACADDR
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
+from app.db.types import BIGINT_PK, EMPTY_JSON, IP_ADDRESS, JSON_DOC, MAC_ADDRESS
 from app.models.device_group import device_group_members
 from app.models.enums import (
     CollectorType,
@@ -58,12 +58,11 @@ class Device(TimestampMixin, Base):
     )
 
     # Identity is the row id, never the IP: DHCP and re-addressing happen.
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
     # Stable UUID API identity; the integer key remains for legacy foreign keys.
     public_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
         default=uuid4,
-        server_default=text("gen_random_uuid()"),
         unique=True,
         nullable=False,
     )
@@ -75,8 +74,8 @@ class Device(TimestampMixin, Base):
     hostname: Mapped[str | None] = mapped_column(String(255))
 
     # Address the pollers use. Indexed but not unique.
-    mgmt_ip: Mapped[str] = mapped_column(INET, index=True)
-    mac: Mapped[str | None] = mapped_column(MACADDR)
+    mgmt_ip: Mapped[str] = mapped_column(IP_ADDRESS, index=True)
+    mac: Mapped[str | None] = mapped_column(MAC_ADDRESS)
 
     # Stored as a VARCHAR + CHECK rather than a native PostgreSQL enum, so adding
     # a new device type later is a simple migration (no ALTER TYPE).
@@ -195,7 +194,7 @@ class Device(TimestampMixin, Base):
 
     # Free-form extras. Never promote these to Prometheus labels.
     tags: Mapped[dict[str, Any]] = mapped_column(
-        JSONB, default=dict, server_default=text("'{}'::jsonb")
+        JSON_DOC, default=dict, server_default=EMPTY_JSON
     )
     notes: Mapped[str | None] = mapped_column(Text)
 

@@ -141,10 +141,13 @@ function App() {
   }[apiStatus];
   const isAdmin = role === "admin";
   const canOperate = role === "admin" || role === "operator";
+  // A standalone (single-PC) build runs without an identity provider, so there
+  // is no account to sign out from.
+  const canSignOut = Boolean(user);
   const username =
     (user?.profile.preferred_username as string | undefined) ??
     (user?.profile.name as string | undefined) ??
-    "Signed in";
+    "Local operator";
 
   const navGroups: { title: string; items: [Tab, string][] }[] = [
     {
@@ -194,9 +197,11 @@ function App() {
           MGKK-Operators, or MGKK-Viewers. Ask an administrator to add you to a
           group.
         </p>
-        <button className="button" onClick={logout} type="button">
-          Sign out
-        </button>
+        {canSignOut && (
+          <button className="button" onClick={logout} type="button">
+            Sign out
+          </button>
+        )}
       </main>
     );
   }
@@ -240,9 +245,15 @@ function App() {
             <span className="account-name">{username}</span>
             <span className={`role-badge role-${role}`}>{role}</span>
           </span>
-          <button className="button button-quiet" onClick={logout} type="button">
-            Sign out
-          </button>
+          {canSignOut && (
+            <button
+              className="button button-quiet"
+              onClick={logout}
+              type="button"
+            >
+              Sign out
+            </button>
+          )}
         </div>
       </header>
 

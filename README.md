@@ -103,7 +103,7 @@ stack only Caddy publishes a port, so point the proxy at
 `https://monitor.mgkk.internal` and trust the lab CA. Without
 `VITE_OIDC_AUTHORITY` the UI shows "Login is not configured", so set it
 before starting the server. The default redirect URI is
-`http://localhost:5173/`, which the lab Keycloak client already allows. The
+`http://localhost:5273/`, which the lab Keycloak client already allows. The
 Docker image gets the same values as build args from the root `.env`.
 Run `npm run lint`, `npm test`, and `npm run build` from `frontend` to check
 the frontend. With the API running, regenerate its TypeScript types with
@@ -115,6 +115,71 @@ skipped when those variables are unset.
 Grafana ships **Router Health** and **Switch Health** dashboards in
 `deploy/grafana/dashboards/` next to the vendor-specific ones; the device page
 summary tiles mirror their panels.
+
+## Standalone (offline, single PC) build
+
+`APP_MODE=standalone` runs the whole tool on one Windows PC with no Docker, no
+PostgreSQL, no Redis, and no Keycloak:
+
+- storage is SQLite in `MGKK_DATA_DIR` (schema created on first start)
+- device credentials are encrypted with the configured environment key, or
+  with an automatically generated key in `MGKK_DATA_DIR/credential.key`
+- the poll scheduler, discovery, and topology refresh run inside the API process
+- requests are authenticated as the single local `admin` user
+- Prometheus is optional; without it the history charts render empty instead of
+  failing, and inventory/polling/status keep working
+- the built UI is served by FastAPI, so one process serves `/api`, the SPA, and
+  `/metrics`
+
+The server deployment is unchanged: without `APP_MODE` the API still expects
+OIDC, PostgreSQL, Redis, and Prometheus. Portable column types used by both
+builds live in `backend/app/db/types.py` (`JSONB`, `INET`, `MACADDR`, `CIDR`,
+and `BIGINT` primary keys fall back to SQLite-compatible types).
+
+### Try it from the repository
+
+```powershell
+Set-Location frontend
+$env:VITE_AUTH_MODE = "standalone"
+npm run build
+Set-Location ..
+powershell -ExecutionPolicy Bypass -File tools\standalone\start-standalone.ps1
+```
+
+The script picks a free loopback port, opens the browser, and stores data in
+`.standalone-data/`. Delete that folder to reset the inventory.
+
+### Build the portable folder
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\standalone\build-portable.ps1
+```
+
+This downloads the embeddable CPython, installs the pinned runtime
+requirements, and writes `dist-portable\MGKK-Monitor`:
+
+```
+MGKK-Monitor\
+  python\        embedded CPython + site-packages
+  server\app\    FastAPI backend
+  web\           built frontend
+  profiles\      device profiles
+  data\          mgkk.db, server.log, launcher.log (created on first run)
+  launcher.py
+  MGKK Monitor.cmd
+```
+
+Copy that folder to any Windows 10/11 PC, USB stick included, and double-click
+`MGKK Monitor.cmd`. No installer, administrator rights, or internet access is
+required; the PC still needs local network access to reach devices it monitors.
+Add `-DownloadPrometheus` to bundle `prometheus.exe` (~120 MB) and get metric
+history charts locally.
+
+No administrator rights are needed: device checks are outbound only, and
+icmplib uses unprivileged ICMP datagram sockets on Windows 10/11. Syslog and
+SNMP trap reception stay off because those inbound ports would need a firewall
+exception and elevation.
+
 
 ## Backend development with uv
 

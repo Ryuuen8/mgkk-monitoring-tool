@@ -106,11 +106,11 @@
       "frontchannelLogout": false,
       "redirectUris": [
         "https://monitor.mgkk.internal/*",
-        "http://localhost:5173/*"
+        "http://localhost:5273/*"
       ],
       "webOrigins": [
         "https://monitor.mgkk.internal",
-        "http://localhost:5173"
+        "http://localhost:5273"
       ],
       "defaultClientScopes": [
         "web-origins",
@@ -127,7 +127,7 @@
       ],
       "attributes": {
         "pkce.code.challenge.method": "S256",
-        "post.logout.redirect.uris": "https://monitor.mgkk.internal/*##http://localhost:5173/*",
+        "post.logout.redirect.uris": "https://monitor.mgkk.internal/*##http://localhost:5273/*",
         "oauth2.device.authorization.grant.enabled": "false",
         "oidc.ciba.grant.enabled": "false"
       },

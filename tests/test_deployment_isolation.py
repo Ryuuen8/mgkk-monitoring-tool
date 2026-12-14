@@ -1,4 +1,4 @@
-"""Compose isolation: only Caddy (and loopback syslog) publishes host ports."""
+"""Compose isolation: only Caddy publishes host ports."""
 
 from pathlib import Path
 
@@ -11,16 +11,14 @@ LAB = yaml.safe_load(
 )
 
 
-def test_only_proxy_and_loopback_syslog_publish_ports() -> None:
+def test_only_proxy_publishes_host_ports() -> None:
     published = {
         name
         for name, service in COMPOSE["services"].items()
         if service.get("ports")
     }
 
-    assert published == {"caddy", "syslog"}
-    for mapping in COMPOSE["services"]["syslog"]["ports"]:
-        assert str(mapping).startswith("${SYSLOG_BIND:-127.0.0.1}:")
+    assert published == {"caddy"}
 
 
 def test_internal_services_have_no_host_ports() -> None:

@@ -5,7 +5,6 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
-    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -16,10 +15,10 @@ from sqlalchemy import (
     Uuid,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, TimestampMixin
+from app.db.types import BIGINT_PK, EMPTY_JSON, JSON_DOC
 
 ALERT_STATUS_FIRING = "firing"
 ALERT_STATUS_RESOLVED = "resolved"
@@ -43,11 +42,10 @@ class AlertEvent(TimestampMixin, Base):
         ),
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
     public_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
         default=uuid4,
-        server_default=text("gen_random_uuid()"),
         unique=True,
         nullable=False,
     )
@@ -69,13 +67,13 @@ class AlertEvent(TimestampMixin, Base):
     summary: Mapped[str | None] = mapped_column(Text)
     description: Mapped[str | None] = mapped_column(Text)
     labels: Mapped[dict[str, Any]] = mapped_column(
-        JSONB, default=dict, server_default=text("'{}'::jsonb")
+        JSON_DOC, default=dict, server_default=EMPTY_JSON
     )
     annotations: Mapped[dict[str, Any]] = mapped_column(
-        JSONB, default=dict, server_default=text("'{}'::jsonb")
+        JSON_DOC, default=dict, server_default=EMPTY_JSON
     )
     raw: Mapped[dict[str, Any]] = mapped_column(
-        JSONB, default=dict, server_default=text("'{}'::jsonb")
+        JSON_DOC, default=dict, server_default=EMPTY_JSON
     )
     acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     acknowledged_by: Mapped[str | None] = mapped_column(String(120))
@@ -106,11 +104,10 @@ class MaintenanceWindow(TimestampMixin, Base):
         CheckConstraint("ends_at > starts_at", name="valid_maintenance_window"),
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
     public_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
         default=uuid4,
-        server_default=text("gen_random_uuid()"),
         unique=True,
         nullable=False,
     )

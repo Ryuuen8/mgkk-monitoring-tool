@@ -109,31 +109,6 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  syslog:
-    build:
-      context: .
-      dockerfile: backend/Dockerfile
-    command: ["python", "-m", "app.syslog"]
-    environment:
-      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-mgkk}:${POSTGRES_PASSWORD:-local-dev-password}@postgres:5432/${POSTGRES_DB:-mgkk}
-      REDIS_URL: redis://redis:6379/0
-      SYSLOG_PORT: 5514
-      SYSLOG_MIN_SEVERITY: ${SYSLOG_MIN_SEVERITY:-5}
-    ports:
-      - "${SYSLOG_BIND:-127.0.0.1}:${SYSLOG_PORT:-5514}:5514/udp"
-      - "${SYSLOG_BIND:-127.0.0.1}:${SYSLOG_PORT:-5514}:5514/tcp"
-    networks:
-      - internal
-      - edge
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    restart: unless-stopped
-
   postgres:
     image: postgres:17-alpine
     environment:

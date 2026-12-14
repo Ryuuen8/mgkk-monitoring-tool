@@ -219,7 +219,7 @@ Run the automated checks with:
 ```text
 uv run pytest tests/test_v1_api.py tests/test_metrics_api.py tests/test_grafana_dashboards.py
 cd frontend && npm test && npm run build
-cd frontend && E2E_BASE_URL=http://localhost:5173 E2E_DEVICE_IP=<lab-device-ip> npx playwright test
+cd frontend && E2E_BASE_URL=http://localhost:5273 E2E_DEVICE_IP=<lab-device-ip> npx playwright test
 ```
 
 The Playwright test skips itself unless `E2E_BASE_URL` and `E2E_DEVICE_IP` are

@@ -23,12 +23,6 @@ services:
       - lab
       - cisco-lab
 
-  syslog:
-    networks:
-      default:
-      cisco-lab:
-        ipv4_address: 172.31.50.3
-
   traps:
     build:
       context: .

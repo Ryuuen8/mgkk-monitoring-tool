@@ -9,11 +9,35 @@ from typing import Any
 
 from redis.asyncio import Redis
 
+from app import standalone
+
 logger = logging.getLogger(__name__)
 
 EVENTS_CHANNEL = "mgkk:events"
 _redis: Redis | None = None
 _lock = asyncio.Lock()
+
+# Standalone mode has no Redis: subscribers share an in-process queue instead.
+_local_subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+
+
+def subscribe_local() -> asyncio.Queue[dict[str, Any]]:
+    queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=256)
+    _local_subscribers.add(queue)
+    return queue
+
+
+def unsubscribe_local(queue: asyncio.Queue[dict[str, Any]]) -> None:
+    _local_subscribers.discard(queue)
+
+
+def _publish_local(event: dict[str, Any]) -> None:
+    for queue in list(_local_subscribers):
+        try:
+            queue.put_nowait(event)
+        except asyncio.QueueFull:
+            # A slow dashboard must never stall the poller.
+            pass
 
 
 def _redis_url() -> str | None:
@@ -46,14 +70,17 @@ async def close_redis() -> None:
 
 async def publish_event(event_type: str, payload: dict[str, Any]) -> None:
     """Publish a low-cardinality monitoring event (best effort)."""
-    if not _redis_url():
-        logger.debug("REDIS_URL is unset; dropping %s event", event_type)
-        return
     event = {
         "type": event_type,
         "timestamp": datetime.now(UTC).isoformat(),
         **payload,
     }
+    if standalone.is_standalone():
+        _publish_local(event)
+        return
+    if not _redis_url():
+        logger.debug("REDIS_URL is unset; dropping %s event", event_type)
+        return
     try:
         client = await get_redis()
         if client is None:

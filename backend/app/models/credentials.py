@@ -2,7 +2,6 @@ import enum
 from typing import TYPE_CHECKING
 
 from sqlalchemy import (
-    BigInteger,
     Boolean,
     CheckConstraint,
     Enum,
@@ -14,6 +13,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
+from app.db.types import BIGINT_PK
 
 if TYPE_CHECKING:
     from app.models.device import Device
@@ -65,7 +65,7 @@ class CredentialProfile(TimestampMixin, Base):
         ),
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
     name: Mapped[str] = mapped_column(String(120), unique=True)
     credential_type: Mapped[CredentialType] = mapped_column(
         Enum(

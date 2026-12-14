@@ -1,10 +1,11 @@
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from sqlalchemy import BigInteger, String, Text, Uuid, text
+from sqlalchemy import String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, TimestampMixin
+from app.db.types import BIGINT_PK
 
 if TYPE_CHECKING:
     from app.models.device import Device
@@ -13,12 +14,11 @@ if TYPE_CHECKING:
 class Site(TimestampMixin, Base):
     __tablename__ = "sites"
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
     # Stable public identity used by the versioned API.
     public_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
         default=uuid4,
-        server_default=text("gen_random_uuid()"),
         unique=True,
         nullable=False,
     )

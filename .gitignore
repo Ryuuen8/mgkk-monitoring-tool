@@ -11,3 +11,7 @@ __pycache__/
 /backups/
 frontend/node_modules/
 frontend/dist/
+# Standalone (offline desktop) build artefacts
+dist-portable/
+.standalone-data/
+.cache/

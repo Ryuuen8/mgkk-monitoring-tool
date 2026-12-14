@@ -5,7 +5,9 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
+from app import standalone
 from app.security.auth import (
+    LOCAL_PRINCIPAL,
     AuthConfigurationError,
     AuthenticationError,
     AuthenticationUnavailableError,
@@ -45,6 +47,12 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
         if not path.startswith("/api") or path in PUBLIC_PATHS:
             return await call_next(request)
         if path in SERVICE_PATHS:
+            return await call_next(request)
+
+        # Standalone (single-PC) mode has no identity provider: the local user
+        # owns the machine and therefore owns the inventory.
+        if standalone.is_standalone():
+            request.state.principal = LOCAL_PRINCIPAL
             return await call_next(request)
 
         try:

@@ -7,7 +7,6 @@ worker exports per-device aggregate counts, never route or neighbour labels.
 from datetime import datetime
 
 from sqlalchemy import (
-    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -21,6 +20,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
+from app.db.types import BIGINT_PK
 
 ROUTING_NEIGHBOR_PROTOCOLS = ("ospf", "bgp")
 
@@ -31,7 +31,7 @@ class RoutingSnapshot(Base):
         CheckConstraint("route_count >= 0", name="valid_route_count"),
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
     device_id: Mapped[int] = mapped_column(
         ForeignKey("devices.id", ondelete="CASCADE"), index=True
     )
@@ -55,7 +55,7 @@ class RoutingRoute(Base):
         CheckConstraint("metric IS NULL OR metric >= 0", name="valid_metric"),
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
     snapshot_id: Mapped[int] = mapped_column(
         ForeignKey("routing_snapshots.id", ondelete="CASCADE"), index=True
     )
@@ -84,7 +84,7 @@ class RoutingNeighbor(Base):
         ),
     )
 
-    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(BIGINT_PK, primary_key=True)
     device_id: Mapped[int] = mapped_column(
         ForeignKey("devices.id", ondelete="CASCADE"), index=True
     )
